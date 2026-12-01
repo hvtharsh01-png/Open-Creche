@@ -9,7 +9,15 @@ export type CrecheType = 'slum' | 'rural' | 'construction' | 'industrial';
 export type Priority = 'High' | 'Medium' | 'Low';
 export type FormData = Record<string, string | number | boolean | string[] | undefined>;
 
+/** what a user added by an organisation may do; the signing person is the Administrator */
+export type Permission = 'Administrator' | 'Programme' | 'Finance' | 'View only';
+
+export interface RestrictedView { id: string; on: string; by: string; role: Role; orgIds: string[]; connId?: string; what: string }
+export interface BankChange { bankName: string; account: string; ifsc: string; cheque: string; on: string; status: 'Waiting' | 'Refused'; comments?: string }
+export interface ImpactRow { indicator: string; start: string; middle: string; end: string }
+
 export interface Account {
+  permission?: Permission;
   id: string;
   role: Role;
   username: string;
@@ -24,6 +32,15 @@ export interface Account {
 export type AppStatus = 'Registered' | 'Being checked' | 'Sent Back' | 'On hold' | 'Approved' | 'Active' | 'Rejected' | 'Paused' | 'Removed' | 'Banned' | 'Restricted' | 'Withdrawn';
 
 export interface Org {
+  /** creches run that were checked by documents, a State support letter or a sample visit; the rest count half */
+  checkedCreches?: number;
+  /** stated capacity is confirmed at the first quarterly audit; until then it counts half in ranking */
+  capacityConfirmed?: boolean;
+  /** quarterly scores behind the performance score, newest first */
+  quarters?: { label: string; weight: number; score: number }[];
+  tierSince?: string;
+  noNewConnections?: boolean;
+  bankChange?: BankChange;
   id: string;
   type: OrgType;
   applicationId: string;
@@ -53,6 +70,8 @@ export interface Org {
 
 export type NeedStatus = 'Draft' | 'Open' | 'Partly filled' | 'Filled' | 'Running' | 'Closed';
 export interface Need {
+  /** set when funding stopped midway and a new funder is wanted */
+  newFunderSought?: string;
   /** a State may change the distance limit for one need */
   distanceKm?: number;
  
@@ -224,7 +243,11 @@ export interface Connection {
   reports: Report[];
   growth: { id: string; indicator: string; period: string; source: string; value: string }[];
   audits: Audit[];
-  finalReport?: { on: string; note: string };
+  finalReport?: { on: string; note: string; impact?: ImpactRow[] };
+  /** separate bank account of this connection, visible to the funder and audit agency */
+  bankAccount?: { account: string; ifsc: string };
+  fundingDeclared?: { on: string; reason: string };
+  fundingStop?: { on: string; reason: string; dues: string[]; amount: number };
   closing: Closing;
   renewal?: 'Renewed' | 'Not renewed';
   log: { at: string; by: string; text: string }[];
@@ -279,6 +302,8 @@ export interface Insight { label: string; value: string | number; hint?: string 
 
 /** what one signed-in user is allowed to see (Annexure A), plus their tasks */
 export interface Snapshot {
+  /** who looked at restricted data: your own organisation's, or all for the Ministry */
+  views: RestrictedView[];
   today: string;
   me: Account | null;
   org: Org | null;

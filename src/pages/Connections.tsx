@@ -1,11 +1,14 @@
 // The shared record of a connection: agreement, payments, delivery and reports, audit, closing.
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useEffect } from 'react';
 import { Check } from 'lucide-react';
-import { TARGETS, addDays, daysBetween, money, showDate, typeName } from '../../shared/frs';
+import { DAYS, IMPACT_INDICATORS, TARGETS, addDays, daysBetween, money, showDate, typeName } from '../../shared/frs';
 import type { Audit, Connection, Party, Payment, Signature } from '../../shared/types';
 import { CsrReport } from '../components/CsrReport';
 import { Act, type UiField } from '../components/forms';
 import { Message } from '../components/Message';
+import { Restricted, WhoLooked } from '../components/Restricted';
+import { api } from '../lib/api';
 import { Button, Card, Empty, Facts, Note, PageHeader, Pill, SectionTitle, Segmented, Status, Table } from '../components/ui';
 import { saveFile } from '../lib/download';
 import { useSession } from '../lib/session';
@@ -27,6 +30,7 @@ export default function Connections() {
 }
 
 type Tab = 'agreement' | 'payments' | 'delivery' | 'audit' | 'closing' | 'record';
+const impactFields: UiField[] = [1, 2, 3].flatMap((i) => ([['ind', 'indicator'], ['start', 'start figure'], ['middle', 'middle figure'], ['end', 'end figure']] as const).map(([key, label]) => ({ key: `${key}${i}`, label: `Indicator ${i}: ${label}`, type: 'text' as const, when: (d: Record<string, unknown>) => !!d.impact })));
 const METHOD: UiField = { key: 'method', label: 'How you sign', type: 'select', required: true, options: [['DSC', 'Digital signature certificate (DSC)'], ['Signed upload', 'Download, sign and upload']] };
 const sign = (label: string, action: string, fixed: Record<string, unknown>, note: string) => <Act label={label} action={action} fixed={fixed} fields={[METHOD]} initial={{ method: 'DSC' }} note={`${note} The signature is simulated in this demo.`} done="Signed" />;
 
@@ -46,8 +50,11 @@ function Signatures({ s }: { s: Partial<Record<Party, Signature>> }) {
 export function ConnectionPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
-  const { data, orgName } = useSession();
+  const { data, orgName, userId } = useSession();
   const c = data!.connections.find((x) => x.id === id);
+  const viewer = data!.me!.role;
+  // a record read by someone other than the funder or NGO is noted for them
+  useEffect(() => { if (c && (viewer === 'state' || viewer === 'agency' || viewer === 'ministry')) void api.act(userId, 'view.open', { connId: c.id }).catch(() => {}); }, [c?.id, userId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return <Empty title="Connection not found or not visible to you" action={<Link to="/connections" className="font-bold text-brand-700">Back</Link>} />;
   const me = data!.me!;
   const party: Party | null = me.role === 'funder' ? 'funder' : me.role === 'ngo' ? 'ngo' : me.role === 'state' ? 'state' : null;
@@ -64,12 +71,15 @@ export function ConnectionPage() {
         {party === 'state' && (c.status === 'Active' || c.status === 'On hold') && <Act label="Move creches to another NGO" action="connection.move" variant="danger" fixed={{ connId: c.id }} fields={[{ key: 'ngoId', label: 'New NGO', type: 'select', required: true, options: data!.orgs.filter((x) => x.type === 'ngo' && x.status === 'Approved' && x.id !== c.ngoId).map((x) => [x.id, x.name]) }, { key: 'reason', label: 'Decision and reason', type: 'area', required: true }]} note="Only after a pause or serious breach, or when creches are not running in 90 days. This connection ends; the new NGO accepts and a new agreement is signed." done="Creches moved" />}
         {party === 'state' && c.status === 'Active' && c.agencyId && !c.finalReport && <Act label="Replace the audit agency" action="agency.replace" variant="ghost" fixed={{ connId: c.id }} fields={[{ key: 'reason', label: 'Which report is late', type: 'area', required: true }]} done="Another agency is picked" />}
       </div>
+      {c.fundingStop && <Note tone="warn">Funding stopped on {showDate(c.fundingStop.on)}: {c.fundingStop.reason}. Dues recorded: {money(c.fundingStop.amount)}. A new funder is sought.</Note>}
+      {!c.fundingStop && c.fundingDeclared && <Note tone="warn">The funder said on {showDate(c.fundingDeclared.on)} that funding cannot continue: {c.fundingDeclared.reason}</Note>}
       {tab === 'agreement' && <Agreement {...props} />}
       {tab === 'payments' && <Payments {...props} />}
       {tab === 'delivery' && <Delivery {...props} />}
       {tab === 'audit' && <Audits {...props} />}
       {tab === 'closing' && <ClosingTab {...props} />}
-      {tab === 'record' && <Card><SectionTitle title="Shared record" sub="Every change, who and when; it cannot be edited." /><Table head={['Date', 'Who', 'What']} rows={c.log.map((l) => [showDate(l.at), l.by, l.text])} /></Card>}
+      {tab === 'record' && <><Card><SectionTitle title="Shared record" sub="Every change, who and when; it cannot be edited." /><Table head={['Date', 'Who', 'What']} rows={c.log.map((l) => [showDate(l.at), l.by, l.text])} /></Card>
+        {viewer !== 'state' && viewer !== 'agency' && <WhoLooked views={data!.views.filter((v) => v.connId === c.id)} title="Who looked at this record" />}</>}
     </div>
   );
 }
@@ -116,7 +126,8 @@ function Agreement({ c, party }: P) {
 }
 
 function Payments({ c, party }: P) {
-  const { data } = useSession();
+  const { data, org } = useSession();
+  const ngo = org(c.ngoId);
   const role = data!.me!.role;
   const action = (p: Payment) => {
     const fixed = { connId: c.id, payId: p.id };
@@ -129,15 +140,33 @@ function Payments({ c, party }: P) {
     if (role === 'agency' && p.status === 'Received') out.push(<Act key="x" label="Match with bank statement" action="payment.match" fixed={fixed} done="Matched" />);
     return <span className="flex flex-wrap gap-1.5">{out}</span>;
   };
+  const late = c.payments.some((p) => p.status === 'Late' && p.dueOn && daysBetween(p.dueOn, data!.today) >= DAYS.paymentLate);
+  const running = c.status === 'Active' || c.status === 'On hold';
   return (
+    <div className="space-y-5">
+    {(c.bankAccount || (party === 'funder' && ngo)) && (
+      <Card>
+        <SectionTitle title="Where to pay" sub="A separate bank account for each connection, visible to the funder and audit agency." right={(party === 'funder' || role === 'agency') && ngo ? <Restricted org={ngo} label="View NGO bank details" /> : undefined} />
+        {c.bankAccount ? <Facts items={[['Account of this connection', c.bankAccount.account], ['IFSC', c.bankAccount.ifsc]]} /> : <p className="text-sm text-muted">The account of this connection is given when the first creche is registered.</p>}
+        {ngo?.bankChange?.status === 'Waiting' && <div className="mt-2"><Note tone="warn">The NGO asked to change its bank account on {showDate(ngo.bankChange.on)}. Use the checked details until the Ministry decides.</Note></div>}
+      </Card>
+    )}
+    {running && (party === 'funder' || party === 'state') && (
+      <Card>
+        <SectionTitle title="If funding stops midway" sub={`All are notified, dues are recorded and a new funder is sought. The State records it when the funder says so or a payment is ${DAYS.paymentLate} days late. No contingency fund (to be confirmed).`}
+          right={party === 'funder' ? (c.fundingDeclared ? undefined : <Act label="We cannot continue funding" action="funding.declare" variant="danger" fixed={{ connId: c.id }} fields={[{ key: 'reason', label: 'Reason', type: 'area', required: true }]} />)
+            : c.fundingDeclared || late ? <Act label="Record funding stop" action="funding.stop" variant="danger" fixed={{ connId: c.id }} fields={[{ key: 'reason', label: 'Decision and reason', type: 'area', required: true }]} note="This connection ends, unpaid dues stay payable and the creches reopen to other funders." done="Funding stop recorded" /> : undefined} />
+      </Card>
+    )}
     <Card>
       <SectionTitle title="Payment schedule and record" sub="A part falls due on the agreement date or when its stage is checked, whichever is later. The funder pays by bank; the NGO confirms within 3 days. Reminders go 7 days and 1 day before, and after 7 days late; at 21 days the State is told." />
       <Table head={['Part', 'Amount', 'Due', 'Status', 'Payment record', 'Action']} rows={c.payments.map((p) => [
         <span key="l">{p.part === 4 ? 'Held' : `Part ${p.part}`} · {p.percent}%<span className="block text-xs font-normal text-muted">{p.label}</span></span>, money(p.amount), p.dueOn ? showDate(p.dueOn) : 'Stage not checked', <Status key="s" value={p.status} />,
         <span key="r" className="text-xs">{p.bankRef && <>{money(p.paidAmount!)} on {showDate(p.paidOn)}, ref {p.bankRef}<br /></>}{p.part > 1 && p.part < 4 && <>Release note: funder {p.release.funder ? '✓' : '—'}, NGO {p.release.ngo ? '✓' : '—'}</>}{p.dispute && <><br />Dispute from {showDate(p.dispute.on)}. NGO proof {p.dispute.ngoProof ?? '—'}, funder proof {p.dispute.funderProof ?? '—'}. {p.dispute.decision}</>}</span>,
-        c.status === 'Active' || (c.status === 'Completed' && p.status !== 'Matched') || role === 'agency' ? action(p) : '',
+        c.status === 'Active' || (c.status === 'Completed' && p.status !== 'Matched') || role === 'agency' || c.fundingStop?.dues.includes(p.id) ? action(p) : '',
       ])} />
     </Card>
+    </div>
   );
 }
 
@@ -151,7 +180,7 @@ function Delivery({ c, party }: P) {
       <Card>
         <SectionTitle title="Creches and start report" sub={c.startConfirmedOn ? `Confirmed running by the State on ${showDate(c.startConfirmedOn)}` : c.startReport ? `Start report sent on ${showDate(c.startReport.on)}; waiting for the State` : 'A creche not running in 90 days raises an alert.'}
           right={<span className="flex gap-2">
-            {party === 'ngo' && c.status === 'Active' && c.crecheList.length < c.creches && <Act label="Register a creche" action="creche.add" fixed={{ connId: c.id }} initial={{ workers: 2, startDate: data!.today, hours: '8 am to 4 pm' }} fields={[{ key: 'name', label: 'Creche name', type: 'text', required: true }, { key: 'address', label: 'Address and location', type: 'text', required: true }, { key: 'anganwadi', label: 'Anganwadi centre', type: 'text', required: true }, { key: 'building', label: 'Building', type: 'text', required: true }, { key: 'hours', label: 'Hours', type: 'text', required: true }, { key: 'workers', label: 'Workers', type: 'number', required: true }, { key: 'startDate', label: 'Start date', type: 'date', required: true }]} />}
+            {party === 'ngo' && c.status === 'Active' && c.crecheList.length < c.creches && <Act label="Register a creche" action="creche.add" fixed={{ connId: c.id }} initial={{ workers: 2, startDate: data!.today, hours: '8 am to 4 pm' }} fields={[...(c.bankAccount ? [] : [{ key: 'bankAccount', label: 'Separate bank account for this connection: number', type: 'text' as const, required: true }, { key: 'bankIfsc', label: 'IFSC of that account', type: 'text' as const, required: true }]), { key: 'name', label: 'Creche name', type: 'text', required: true }, { key: 'address', label: 'Address and location', type: 'text', required: true }, { key: 'anganwadi', label: 'Anganwadi centre', type: 'text', required: true }, { key: 'building', label: 'Building', type: 'text', required: true }, { key: 'hours', label: 'Hours', type: 'text', required: true }, { key: 'workers', label: 'Workers', type: 'number', required: true }, { key: 'startDate', label: 'Start date', type: 'date', required: true }]} />}
             {party === 'ngo' && c.status === 'Active' && c.crecheList.length === c.creches && !c.startReport && <Act label="Send start report" action="start.report" fixed={{ connId: c.id }} fields={[{ key: 'note', label: 'Start report', type: 'area', required: true }, { key: 'photos', label: 'Photos with date and place', type: 'file', required: true }]} />}
             {party === 'state' && c.startReport && !c.startConfirmedOn && <Act label="Confirm the creches are running" action="start.confirm" fixed={{ connId: c.id }} note={c.startReport.note} done="Confirmed" />}
           </span>} />
@@ -175,7 +204,8 @@ function Delivery({ c, party }: P) {
 }
 
 function Audits({ c, party }: P) {
-  const { data, orgName } = useSession();
+  const { data, orgName, org } = useSession();
+  const ngo = org(c.ngoId);
   const me = data!.me!;
   const mine = me.role === 'agency' && me.orgId === c.agencyId;
   const resultFields: UiField[] = [{ key: 'result', label: 'Result', type: 'select', required: true, options: ['Passed', 'At risk'] }];
@@ -194,7 +224,7 @@ function Audits({ c, party }: P) {
   return (
     <div className="space-y-5">
       <Card>
-        <SectionTitle title="Audit agency" sub={`Picked at random when the agreement is signed. Fee: ${money(data!.rate.auditVisitFee)} a visit and ${money(data!.rate.auditReportFee)} a report, paid by the funder.`} />
+        <SectionTitle title="Audit agency" sub={`Picked at random when the agreement is signed. Fee: ${money(data!.rate.auditVisitFee)} a visit and ${money(data!.rate.auditReportFee)} a report, paid by the funder.`} right={mine && ngo ? <Restricted org={ngo} label="View NGO documents and accounts" /> : undefined} />
         {c.agencyId ? <Facts items={[['Agency', orgName(c.agencyId)], ['Personal interest declaration', c.declaration]]} /> : <Empty title="No agency yet" />}
         {mine && c.declaration === 'Pending' && <div className="mt-3 flex gap-2"><Act label="I have no personal interest" action="agency.declare" fixed={{ connId: c.id, interest: false }} done="Declaration recorded" /><Act label="I have an interest" action="agency.declare" variant="danger" fixed={{ connId: c.id, interest: true }} done="Another agency is picked" /></div>}
       </Card>
@@ -204,8 +234,9 @@ function Audits({ c, party }: P) {
           <span key="f" className="text-xs">{x.findings ?? '—'}{x.replyBy && x.on ? <><br />NGO reply by {showDate(x.replyBy)}</> : null}{x.fixPlan && <><br />Fix plan: {x.fixPlan} {x.planAccepted ? '(accepted)' : '(waiting)'}</>}{x.second && <><br />Second agency {orgName(x.second.agencyId)}: {x.second.result ?? 'checking'} {x.second.findings}</>}</span>, actions(x)])} />
       </Card>
       <Card>
-        <SectionTitle title="Final report" sub="Filed before the closing certificate is signed." right={mine && c.status === 'Active' && !c.finalReport ? <Act label="File final report" action="audit.final" fixed={{ connId: c.id }} fields={[{ key: 'note', label: 'Final report (money-use certificate, assets, impact if chosen)', type: 'area', required: true }]} /> : undefined} />
+        <SectionTitle title="Final report" sub="Filed before the closing certificate is signed." right={mine && c.status === 'Active' && !c.finalReport ? <Act label="File final report" action="audit.final" fixed={{ connId: c.id }} initial={Object.fromEntries(IMPACT_INDICATORS.map((x, i) => [`ind${i + 1}`, x]))} fields={[{ key: 'note', label: 'Final report (money-use certificate and assets)', type: 'area', required: true }, { key: 'impact', label: 'Add an impact report with start, middle and end figures', type: 'check' }, ...impactFields]} /> : undefined} />
         {c.finalReport ? <Facts items={[['Filed on', showDate(c.finalReport.on)], ['Report', c.finalReport.note]]} /> : <Empty title="Not filed yet" />}
+        {c.finalReport?.impact && <div className="mt-4"><div className="mb-1 text-sm font-bold">Impact report</div><Table head={['Indicator', 'Start', 'Middle', 'End']} rows={c.finalReport.impact.map((r) => [r.indicator, r.start, r.middle, r.end])} /></div>}
       </Card>
     </div>
   );

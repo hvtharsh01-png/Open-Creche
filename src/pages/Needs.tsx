@@ -7,7 +7,7 @@ import type { MatchRow, Need } from '../../shared/types';
 import MapView from '../components/MapView';
 import { Message } from '../components/Message';
 import { Act, FieldInput, type UiField } from '../components/forms';
-import { Card, Empty, Facts, Note, PageHeader, Pill, ProgressBar, ScoreRing, SectionTitle, Select, Status, Table } from '../components/ui';
+import { Card, Empty, Facts, Note, PageHeader, Pill, ProgressBar, ScoreRing, SectionTitle, Select, Status, Table, Input } from '../components/ui';
 import { api } from '../lib/api';
 import { useSession } from '../lib/session';
 
@@ -90,6 +90,7 @@ export function NeedPage() {
   const n = data!.needs.find((x) => x.id === id);
   const [rows, setRows] = useState<MatchRow[] | null>(null);
   const [creches, setCreches] = useState(1);
+  const [find, setFind] = useState('');
   const funding = me.role === 'funder' || me.role === 'ngo';
   useEffect(() => {
     if (!n || !funding) return;
@@ -118,6 +119,7 @@ export function NeedPage() {
           {n.status !== 'Closed' && n.status !== 'Draft' && <Act label="Close need" action="need.close" variant="danger" fixed={{ id: n.id }} fields={[{ key: 'reason', label: 'Reason for closing', type: 'area', required: true }]} note="Only unfunded creches are closed; connected creches continue." />}
         </div>
       )}
+      {n.newFunderSought && open > 0 && <Note tone="warn">{n.newFunderSought}.</Note>}
       <Card>
         <SectionTitle title="Need and options" />
         <Facts items={[['Anganwadi centre', n.anganwadi], ['Children (6 months to 3 years)', n.children], ['Indicators', n.indicators], ['Source and date', `${n.source}, ${showDate(n.sourceDate)}`], ['Reason for added area', n.addedReason], ['Hours', n.hours], ['Meals', n.meals], ['Free buildings', n.buildings], ['Other funds', n.otherFunds], ['Extra standards', n.extraStandards], ['Closed because', n.closeReason]]} />
@@ -134,7 +136,8 @@ export function NeedPage() {
           <SectionTitle title={me.role === 'ngo' ? 'Am I eligible?' : 'Choose an NGO'} sub="Matching follows fixed rules and shows its reasons. A must pass check blocks the choice; a warning does not."
             right={<div className="w-40"><FieldInput f={{ key: 'c', label: 'Creches', type: 'number' }} value={creches} onChange={(v) => setCreches(Math.max(1, Number(v) || 1))} /></div>} />
           {me.role === 'funder' && !o?.onboardedOn && <Note tone="warn">Complete onboarding to choose an NGO.</Note>}
-          <div className="space-y-3">{rows?.map((r) => <MatchCard key={r.ngoId} r={r} action={me.role === 'funder' && o?.onboardedOn ? <span className="flex gap-2"><Message to={r.ngoId} />{r.eligible && open > 0 && choose(r.ngoId)}</span> : undefined} />)}</div>
+          {me.role === 'funder' && <div className="mb-3 max-w-sm"><Input aria-label="Search the NGO by name" placeholder="Search the NGO by name" value={find} onChange={(e) => setFind(e.target.value)} /></div>}
+          <div className="space-y-3">{rows?.filter((r) => r.name.toLowerCase().includes(find.trim().toLowerCase())).map((r) => <MatchCard key={r.ngoId} r={r} action={me.role === 'funder' && o?.onboardedOn ? <span className="flex gap-2"><Message to={r.ngoId} />{r.eligible && open > 0 && choose(r.ngoId)}</span> : undefined} />)}</div>
         </Card>
       )}
       {choices.length > 0 && (

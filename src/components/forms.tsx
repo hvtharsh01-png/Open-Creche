@@ -2,7 +2,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Paperclip } from 'lucide-react';
 import type { Field as Spec, Section } from '../../shared/frs';
-import { visible } from '../../shared/frs';
+import { visible, canDo } from '../../shared/frs';
 import type { FormData } from '../../shared/types';
 import { useSession } from '../lib/session';
 import { useT } from '../lib/i18n';
@@ -107,7 +107,7 @@ export function Act({ label, action, fields = [], fixed = {}, initial = {}, done
   label: string; action: string; fields?: UiField[]; fixed?: Record<string, unknown>; initial?: FormData; done?: string; title?: string; note?: ReactNode;
   variant?: 'primary' | 'pink' | 'ghost' | 'dark' | 'danger'; size?: 'sm' | 'md'; disabled?: boolean; onDone?: (out: Record<string, unknown>) => void; icon?: ReactNode;
 }) {
-  const { act } = useSession();
+  const { act, data: session } = useSession();
   const { tr } = useT();
   const [open, setOpen] = useState(false);
   const [data, set] = useState<FormData>(initial);
@@ -118,6 +118,8 @@ export function Act({ label, action, fields = [], fixed = {}, initial = {}, done
     setBusy(false);
     if (out) { setOpen(false); set(initial); onDone?.(out); }
   };
+  // a user added by an organisation sees only the buttons their access allows
+  if (!canDo(session?.me?.permission, action)) return null;
   return (
     <>
       <Button variant={variant} size={size} disabled={disabled} loading={busy && !open} icon={icon} onClick={() => (fields.length || note ? (set(initial), setOpen(true)) : void submit(fixed))}>{tr(label)}</Button>

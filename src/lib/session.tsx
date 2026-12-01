@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Org, Snapshot } from '../../shared/types';
 import { api } from './api';
+import { forget, isOffline, recall, remember } from './offline';
 import { useToast } from './toast';
 import { useT } from './i18n';
 
@@ -33,6 +34,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   idRef.current = userId;
 
   const signOut = useCallback((message?: string) => {
+    if (idRef.current) forget(idRef.current);
     store(null);
     setUserId(null);
     idRef.current = null;
@@ -43,10 +45,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const id = idRef.current;
     try {
       const s = await api.state(id);
-      if (idRef.current === id) setData(s);
+      if (idRef.current === id) { setData(s); remember(id, s); }
     } catch (e) {
       if ((e as { status?: number }).status === 401) signOut('Please sign in again');
-      else toast((e as Error).message, 'error');
+      else if (!(isOffline(e) && recall(id))) toast((e as Error).message, 'error');
     }
   }, [signOut, toast]);
 
@@ -58,12 +60,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const load = async (tries: number) => {
       try {
         const s = await api.state(userId);
-        if (!stopped) setData(s);
+        if (!stopped) { setData(s); remember(userId, s); }
       } catch (e) {
         if (stopped) return;
         if ((e as { status?: number }).status === 401) signOut('Please sign in again');
         else {
-          if (tries === 5) toast((e as Error).message, 'error');
+          // without a network the creche worker works from the last copy while we keep trying
+          const copy = isOffline(e) ? recall(userId) : null;
+          if (copy) setData(copy);
+          else if (tries === 5) toast((e as Error).message, 'error');
           timer = window.setTimeout(() => void load(tries + 1), Math.min(1000 + tries * 500, 5000));
         }
       }

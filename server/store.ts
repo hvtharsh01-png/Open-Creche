@@ -1,7 +1,7 @@
 // In-memory store of the demo. Nothing here is real data. A production build would use a database.
 import { createHash } from 'node:crypto';
 import { addDays } from '../shared/frs.js';
-import type { Account, ActionStep, Choice, Connection, FundingRequest, Grievance, Guideline, Need, NgoRequest, Notice, Org, Preset, RateCard, Role, RuleVersion } from '../shared/types.js';
+import type { Account, ActionStep, Choice, Connection, FundingRequest, Grievance, Guideline, Need, NgoRequest, Notice, Org, Preset, RateCard, RestrictedView, Role, RuleVersion } from '../shared/types.js';
 
 export interface Secret { hash: string; old: string[]; failed: number; lockedUntil?: number; tempUntil?: string }
 
@@ -22,6 +22,7 @@ export interface Db {
   guidelines: Guideline[];
   rules: RuleVersion[];
   rate: RateCard;
+  views: RestrictedView[];
   log: { at: string; by: string; text: string }[];
   otps: Record<string, { code: string; until: number; sent: number[] }>;
   seq: number;

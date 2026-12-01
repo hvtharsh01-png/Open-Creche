@@ -61,18 +61,29 @@ Stack: React 18, TypeScript, Vite, Tailwind CSS v4, Framer Motion, Highcharts, L
 - **Do not enter real personal details.** Sign-in is for demonstration only: the API trusts the account id sent by the browser. A live portal needs proper sessions and server-side security.
 - One-time codes are shown on screen. Digital signatures, emails, text messages, virus scans, identity checks, government record checks and bank checks are not connected.
 - Only the name of an uploaded file is kept.
+- Offline use is basic and not yet tested on low-cost phones.
 - Data is held in memory. It returns to the sample data when the server restarts, and on the hosted demo it can reset or differ between visits.
 - Translations cover navigation, sign-in, the public grievance page and the creche worker screens; other text stays in English. They need review by native speakers.
 
+## Also covered
+
+- **Organisation users:** the signing person adds users with Programme, Finance or View only access; only the signing person signs. The Ministry edits Ministry and State users.
+- **Bank account changes** wait for a Ministry check with a (simulated) test transfer; the old account stays in use until then.
+- **Checked experience:** creches run that are not yet checked, and capacity not yet confirmed at an audit, count half in matching.
+- **Score and Tier:** the last four quarters carry 40, 30, 20 and 10%; Tier moves follow the quarterly rules.
+- **Funding that stops midway:** dues are recorded and stay payable, and the creches reopen to other funders.
+- **Restricted data** (documents, money figures, contacts, bank details) is sent only when opened, and each view is shown to the party concerned.
+- **Weak connectivity:** on the built site the creche worker's screen opens from the last copy and entries wait on the phone until the network returns.
+
+## Choices made where the FRS leaves room
+
+- A quarter without any proof is left out of the score and its weight is shared among the others.
+- Views are recorded when details or a connection record are opened; the income ranges shown in matching are not recorded.
+- No contingency fund (to be confirmed).
+
 ## Not built yet
 
-- Changing a bank account after approval, with a new Ministry check.
-- Counting unverified details at half value, and weighting the performance score across four quarters (40, 30, 20 and 10%).
-- Several users for one organisation, and editing Ministry or State user details.
-- A separate flow for funding that stops midway (late payments are flagged and the State is told).
-- Offline use of the creche worker screens (to be confirmed).
-- Impact report with start, middle and end figures (the final audit report is free text).
-- Recording of restricted-data views beyond the application review.
+- A removed NGO applying again after 12 months.
 
 ## Next steps
 

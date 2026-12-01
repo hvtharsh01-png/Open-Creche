@@ -90,14 +90,6 @@ export const extraActions: Record<string, Handler> = {
     assignAgency(c);
     return { ok: true };
   },
-  /** every view of restricted details is recorded, once a day for each viewer and organisation */
-  'view.log': ({ p, by }) => {
-    const a = account(by); role(a, 'ministry', 'state');
-    const o = org(String(p.orgId));
-    const entry = `Viewed restricted details of ${o.name}`;
-    if (!db.log.some((l) => l.at === db.today && l.by === a.name && l.text === entry)) log(a.name, entry);
-    return { ok: true };
-  },
   'worker.edit': ({ p, by }) => {
     const a = account(by); role(a, 'ngo');
     const w = db.accounts.find((x) => x.role === 'worker' && x.orgId === a.orgId);

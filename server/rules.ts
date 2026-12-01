@@ -1,5 +1,5 @@
 // Business rules of the FRS: Tiers, matching, holds, payments, scores and the daily clock.
-import { CHILDREN_PER_CRECHE, CREDIT_LEVELS, DAYS, SCORE_PARTS, STATE_CODE, TIERS, addDays, daysBetween, money, typeName } from '../shared/frs.js';
+import { CHILDREN_PER_CRECHE, CREDIT_LEVELS, DAYS, QUARTER_WEIGHTS, SCORE_PARTS, STATE_CODE, TIERS, addDays, daysBetween, money, typeName } from '../shared/frs.js';
 import { haversineKm, PLACES } from '../shared/geo.js';
 import type { Choice, Connection, MatchRow, Need, Org, Payment } from '../shared/types.js';
 import { after, connLog, db, needById, nextId, notify } from './store.js';
@@ -44,6 +44,12 @@ export function refreshRequests(needId?: string) {
   }
 }
 
+/** creches checked by the Ministry or a State, or already audited on the platform */
+export function checkedCreches(o: Org) {
+  const audited = db.connections.filter((c) => c.ngoId === o.id && c.audits.some((a) => a.status === 'Passed')).reduce((s, c) => s + c.creches, 0);
+  return Math.min(num(o.form.crechesRun), Math.max(o.checkedCreches ?? 0, audited));
+}
+
 export const runningCreches = (ngoId: string) => db.connections.filter((c) => c.ngoId === ngoId && (c.status === 'Active' || c.status === 'Issued')).reduce((s, c) => s + c.creches, 0);
 export const openWarning = (ngoId: string, state?: string) => db.actions.find((a) => a.ngoId === ngoId && a.step >= 2 && a.status !== 'Closed' && (!state || a.state === state || a.step >= 3));
 
@@ -67,6 +73,8 @@ export function matchNgo(o: Org, n: Need, creches: number): MatchRow {
   const km = distanceKm(o, n);
   const tier = o.tier ?? 4;
   const capacity = Math.max(0, num(o.form.capacity) - runningCreches(o.id));
+  const run = num(o.form.crechesRun);
+  const checked = checkedCreches(o);
   const sameDistrict = o.district === n.district || String(o.form.centres ?? '').includes(n.district);
   const inState = o.state === n.state || String(o.form.centres ?? '').includes(n.state);
   const offered = list(o.form.types).includes(typeName(n.type));
@@ -76,7 +84,7 @@ export function matchNgo(o: Org, n: Need, creches: number): MatchRow {
   const limit = n.distanceKm ?? rule.distance[n.type];
   const check = (name: string, type: 'Must pass' | 'Warning', ok: boolean, message: string) => ({ check: name, type, ok, message: ok ? '' : message });
   const checks = [
-    check('Standing', 'Must pass', o.status === 'Approved', 'Your approval is on hold, paused, removed or banned'),
+    check('Standing', 'Must pass', o.status === 'Approved' && !o.noNewConnections, o.noNewConnections ? 'Score below 50 for two quarters: no new connections' : 'Your approval is on hold, paused, removed or banned'),
     check('Onboarding', 'Must pass', !!o.onboardedOn, 'Onboarding is not complete'),
     check('Documents', 'Must pass', !docs, docs),
     check('CSR eligibility', 'Must pass', !!o.form.csr1 && num(o.form.csrYears) >= 3, 'Not yet eligible for CSR money'),
@@ -86,12 +94,12 @@ export function matchNgo(o: Org, n: Need, creches: number): MatchRow {
     check('Presence in State', 'Warning', inState, `No checked centre in ${n.state}`),
     check('Distance', 'Warning', km <= limit, `${km} km away; limit is ${limit} km`),
   ];
-  const run = num(o.form.crechesRun);
   const parts: [string, number, string][] = [
     ['nearness', sameDistrict ? 1 : Math.max(0, 1 - km / (limit * 3)), sameDistrict ? 'Has a centre in the district' : 'Close to the site'],
-    ['experience', offered ? Math.min(1, run / 30) : 0, `${run} creches run`],
+    // unchecked creches count half
+    ['experience', offered ? Math.min(1, (checked + (run - checked) / 2) / 30) : 0, `${run} creches run, ${checked} checked`],
     ['performance', (o.score ?? 60) / 100, `Performance score ${o.score ?? 60}`],
-    ['capacity', Math.min(1, capacity / Math.max(1, creches * 2)), `Can still add ${capacity} creches`],
+    ['capacity', Math.min(1, capacity / Math.max(1, creches * 2)) * (o.capacityConfirmed ? 1 : 0.5), `Can still add ${capacity} creches${o.capacityConfirmed ? '' : ' (not yet confirmed)'}`],
     ['community', list(o.form.languages).length > 1 ? 1 : 0.5, 'Works in the local language'],
     ['fairShare', 1 / (1 + runningCreches(o.id) / 10), 'Work is spread across NGOs'],
   ];
@@ -165,26 +173,76 @@ export const missingDates = (c: Connection, crecheId: string) => {
   return out;
 };
 
-/** score 0 to 100 from proof on record; a new NGO stays at 60 until its first quarterly review */
-export function rescore(o: Org) {
+/** calendar quarters counted from year 0, so that quarters can be compared */
+export const quarterOf = (date: string) => Number(date.slice(0, 4)) * 4 + Math.floor((Number(date.slice(5, 7)) - 1) / 3);
+const quarterLabel = (q: number) => `${['Jan–Mar', 'Apr–Jun', 'Jul–Sep', 'Oct–Dec'][q % 4]} ${Math.floor(q / 4)}`;
+
+/** how well each part of the score was met in one quarter (0 to 1), or undefined when there is no proof */
+function quarterValues(o: Org, q: number): number[] | undefined {
+  const inQ = (d?: string) => !!d && quarterOf(d) === q;
   const cs = db.connections.filter((c) => c.ngoId === o.id);
-  const audits = cs.flatMap((c) => c.audits).filter((a) => a.status === 'Passed' || a.status === 'At risk');
-  if (!audits.length) { o.score = o.score ?? 60; o.scoreParts = SCORE_PARTS.map((p) => ({ part: p.part, share: p.share, got: Math.round(p.share * 0.6), howToRegain: p.regain })); return; }
+  const days = cs.flatMap((c) => c.daily).filter((d) => inQ(d.date));
+  const reports = cs.flatMap((c) => c.reports).filter((r) => r.status !== 'Due' && inQ(r.dueOn));
+  const audits = cs.flatMap((c) => c.audits).filter((a) => (a.status === 'Passed' || a.status === 'At risk') && inQ(a.on));
+  const grievances = db.grievances.filter((g) => g.againstId === o.id && inQ(g.on));
+  if (!days.length && !reports.length && !audits.length && !grievances.length) return undefined;
   const share = (a: unknown[], b: unknown[]) => (b.length ? a.length / b.length : 1);
-  const days = cs.flatMap((c) => c.daily);
-  const reports = cs.flatMap((c) => c.reports).filter((r) => r.status !== 'Due');
-  const grievances = db.grievances.filter((g) => g.againstId === o.id);
-  const values = [
-    days.length ? days.filter((d) => !d.flags.length).length / days.length : 1,
+  return [
+    share(days.filter((d) => !d.flags.length), days),
     share(reports.filter((r) => r.status === 'Accepted' && r.onTime !== false), reports),
     share(audits.filter((a) => a.status === 'Passed'), audits),
     share(reports.filter((r) => r.wagesPaidOnTime !== false), reports),
     share(grievances.filter((g) => g.status !== 'Open'), grievances),
   ];
-  o.scoreParts = SCORE_PARTS.map((p, i) => ({ part: p.part, share: p.share, got: Math.round(p.share * values[i]), howToRegain: p.regain }));
-  const penalty = db.actions.some((a) => a.ngoId === o.id && a.step === 2 && a.status !== 'Closed') ? 10 : 0;
+}
+const total = (values: number[]) => Math.round(SCORE_PARTS.reduce((s, p, i) => s + p.share * values[i], 0));
+
+/** score 0 to 100 from the last four quarters (40, 30, 20 and 10%); a new NGO stays at 60 until its first quarterly review */
+export function rescore(o: Org) {
+  const cs = db.connections.filter((c) => c.ngoId === o.id);
+  const reviewed = cs.some((c) => c.audits.some((a) => a.status === 'Passed' || a.status === 'At risk'));
+  if (!reviewed) { o.score = o.score ?? 60; o.quarters = []; o.scoreParts = SCORE_PARTS.map((p) => ({ part: p.part, share: p.share, got: Math.round(p.share * 0.6), howToRegain: p.regain })); return; }
+  const now = quarterOf(db.today);
+  // quarters without proof are left out and their weight is shared among the others
+  const used = QUARTER_WEIGHTS.map((w, back) => ({ q: now - back, w, v: quarterValues(o, now - back) })).filter((x) => x.v);
+  if (!used.length) return;
+  const weights = used.reduce((s, x) => s + x.w, 0);
+  o.quarters = used.map((x) => ({ label: quarterLabel(x.q), weight: Math.round((x.w / weights) * 100), score: total(x.v!) }));
+  o.scoreParts = SCORE_PARTS.map((p, i) => ({ part: p.part, share: p.share, got: Math.round((p.share * used.reduce((s, x) => s + x.w * x.v![i], 0)) / weights), howToRegain: p.regain }));
+  // a formal notice cuts 10 points until two good quarters have passed
+  const penalty = db.actions.some((a) => {
+    if (a.ngoId !== o.id || a.step !== 2) return false;
+    let good = 0;
+    for (let q = quarterOf(a.on) + 1; q < now; q++) { const v = quarterValues(o, q); if (v && total(v) >= 75) good++; }
+    return good < 2;
+  }) ? 10 : 0;
   o.score = Math.max(0, o.scoreParts.reduce((s, p) => s + p.got, 0) - penalty);
-  o.badges = reports.length >= 3 && share(reports.filter((r) => r.onTime !== false), reports) >= 0.9 ? ['On-time reporter'] : [];
+  const reports = cs.flatMap((c) => c.reports).filter((r) => r.status !== 'Due' && daysBetween(r.dueOn, db.today) <= 365);
+  o.badges = reports.length >= 3 && reports.filter((r) => r.onTime !== false).length / reports.length >= 0.9 ? ['On-time reporter'] : [];
+}
+
+/** automatic moves between Tiers, from the last two completed quarters */
+export function reviewTier(o: Org) {
+  if (!o.tier) return;
+  const now = quarterOf(db.today);
+  const last = [now - 1, now - 2].map((q) => quarterValues(o, q)).map((v) => (v ? total(v) : undefined));
+  const known = last.every((x) => x !== undefined) && db.connections.some((c) => c.ngoId === o.id && c.audits.some((a) => a.status === 'Passed' || a.status === 'At risk'));
+  const low = known && last.every((x) => x! < 50);
+  if (low && !o.noNewConnections) {
+    o.noNewConnections = true;
+    o.history.unshift({ at: db.today, text: 'Score below 50 two quarters in a row: no new connections; current work continues under watch' });
+    notify([o.id, `state:${o.state}`], 'No new connections', `${o.name}: score below 50 two quarters in a row.`, '/scores', { urgent: true });
+  }
+  if (known && !low && o.noNewConnections) { o.noNewConnections = false; o.history.unshift({ at: db.today, text: 'Score recovered: new connections allowed again' }); }
+  if (o.tier === 1 || !known || !last.every((x) => x! >= 75)) return;
+  const warned = db.actions.some((a) => a.ngoId === o.id && ((a.step >= 2 && daysBetween(a.on, db.today) <= 365) || (a.step >= 1 && a.status !== 'Closed')));
+  const passed = db.connections.some((c) => c.ngoId === o.id && c.audits.some((a) => a.status === 'Passed'));
+  const fourQuarters = daysBetween(o.tierSince ?? o.approvedOn ?? db.today, db.today) >= 365;
+  const next = (o.tier - 1) as 1 | 2 | 3;
+  if (warned || !passed || !fourQuarters || (tierFor(o) ?? 4) > next) return;
+  o.tier = next; o.tierSince = db.today;
+  o.history.unshift({ at: db.today, text: `Moved up to Tier ${next} from the score report` });
+  notify([o.id, `state:${o.state}`], 'Tier or score changes', `${o.name} moved up to Tier ${next}.`, '/scores');
 }
 
 export function expireChoice(ch: Choice, reason: string) {
@@ -265,5 +323,5 @@ export function tick() {
   }
   for (const n of db.needs) refreshNeed(n);
   refreshRequests();
-  for (const o of db.orgs) if (o.type === 'ngo' && (o.status === 'Approved' || o.status === 'Paused')) rescore(o);
+  for (const o of db.orgs) if (o.type === 'ngo' && (o.status === 'Approved' || o.status === 'Paused')) { rescore(o); if (o.status === 'Approved') reviewTier(o); }
 }

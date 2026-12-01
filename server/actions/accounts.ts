@@ -1,7 +1,7 @@
 // Sign-up, login, password rules, registration, Ministry review and onboarding.
 import { DAYS, LOCAL_LANGUAGE, ONBOARDING, REGISTRATION, ROLE_NAME, passwordProblem, validateForm } from '../../shared/frs.js';
 import { findPlace } from '../../shared/geo.js';
-import type { FormData, LangCode, Org, OrgType } from '../../shared/types.js';
+import type { FormData, LangCode, Org, OrgType, Permission, Role } from '../../shared/types.js';
 import { rescore, tierFor, tick } from '../rules.js';
 import { Fail, account, after, check, db, hash, log, nextId, notify, org, role } from '../store.js';
 import type { Handler } from './index.js';
@@ -54,7 +54,7 @@ function setPassword(id: string, password: string) {
   s.tempUntil = undefined;
 }
 
-export function createAccount(a: { username: string; name: string; role: 'ministry' | 'state' | 'worker'; orgId?: string; state?: string; language?: LangCode }, tempPassword: string) {
+export function createAccount(a: { username: string; name: string; role: Role; orgId?: string; state?: string; language?: LangCode; permission?: Permission }, tempPassword: string) {
   check(!db.accounts.some((x) => x.username.toLowerCase() === a.username.toLowerCase()), 'That username is already in use');
   const id = nextId('user');
   db.accounts.push({ id, language: 'en', mustReset: true, active: true, ...a });
@@ -163,7 +163,10 @@ export const accountActions: Record<string, Handler> = {
     if (decision === 'approve') {
       if (o.type === 'ngo') {
         check(Number(o.form.years) >= 3, 'An application with less than 3 years of experience cannot be approved');
-        o.status = 'Approved'; o.tier = tierFor(o); o.score = 60; rescore(o);
+        o.status = 'Approved'; o.tier = tierFor(o); o.tierSince = db.today; o.score = 60;
+        const run = Number(o.form.crechesRun) || 0;
+        o.checkedCreches = p.checked === undefined || p.checked === '' ? 0 : Math.max(0, Math.min(run, Number(p.checked) || 0));
+        rescore(o);
       } else o.status = o.type === 'funder' ? 'Active' : 'Approved';
       o.approvedOn = db.today;
     } else if (decision === 'sendback') { check(o.type !== 'agency', 'An audit agency is approved or rejected'); o.status = 'Sent Back'; }
@@ -212,10 +215,10 @@ export const accountActions: Record<string, Handler> = {
     return { ok: true };
   },
   'user.toggle': ({ p, by }) => {
-    const a = account(by); role(a, 'ministry', 'ngo');
+    const a = account(by); role(a, 'ministry', 'ngo', 'funder', 'agency');
     const u = db.accounts.find((x) => x.id === p.id);
     check(u && u.id !== a.id, 'You cannot change your own access');
-    if (a.role === 'ngo') check(u!.role === 'worker' && u!.orgId === a.orgId, 'You manage your creche worker login only', 403);
+    if (a.role !== 'ministry') check(u!.orgId === a.orgId && (!!u!.permission || u!.role === 'worker'), 'You manage the users of your own organisation only', 403);
     u!.active = !u!.active;
     log(a.name, `${u!.name}: account ${u!.active ? 'switched on' : 'switched off'}`);
     return { ok: true };

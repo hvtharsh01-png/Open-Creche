@@ -1,10 +1,11 @@
 // Ministry Administrator: compliance check, rules, agencies, users, national dashboard and records.
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CHILDREN_PER_CRECHE, CRECHE_TYPES, DAYS, OPEN_POINTS, REGISTRATION, ROLE_NAME, addDays, money, showDate, typeName } from '../../shared/frs';
-import type { Org } from '../../shared/types';
+import { CHILDREN_PER_CRECHE, CRECHE_TYPES, DAYS, OPEN_POINTS, REGISTRATION, ROLE_NAME, STATES, addDays, money, showDate, typeName } from '../../shared/frs';
+import type { FormData, Org } from '../../shared/types';
 import { Act, FieldInput, type UiField } from '../components/forms';
 import { Button, Card, Chart, Empty, Modal, Note, PageHeader, Pill, SectionTitle, Segmented, Status, Table } from '../components/ui';
+import { Restricted, WhoLooked } from '../components/Restricted';
 import { api } from '../lib/api';
 import { saveFile, toCsv } from '../lib/download';
 import { useSession } from '../lib/session';
@@ -36,10 +37,16 @@ function Queue({ selected, select, data }: { selected: string; select: (id: stri
   const waiting = data.orgs.filter((o) => o.status === 'Being checked' || o.status === 'On hold');
   const o: Org | undefined = data.orgs.find((x) => x.id === selected) ?? waiting[0];
   const { userId } = useSession();
-  // opening an application shows restricted details, so the view is recorded
-  useEffect(() => { if (o) void api.act(userId, 'view.log', { orgId: o.id }).catch(() => {}); }, [o?.id, userId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // opening an application shows restricted details, so they are fetched here and the view is recorded
+  const [seen, setSeen] = useState<{ id: string; form: FormData } | null>(null);
+  const reviewing = o && (o.status === 'Being checked' || o.status === 'On hold') ? o.id : '';
+  useEffect(() => {
+    if (!reviewing) return;
+    api.act<{ form: FormData }>(userId, 'view.open', { orgId: reviewing }).then((r) => setSeen({ id: reviewing, form: r.form })).catch(() => setSeen(null));
+  }, [reviewing, userId]);
+  const changes = data.orgs.filter((x) => x.bankChange?.status === 'Waiting');
   const decide = (label: string, decision: string, needs = true, variant: 'primary' | 'ghost' | 'danger' = 'ghost') => (
-    <Act label={label} action="ministry.review" variant={variant} size="md" fixed={{ orgId: o!.id, decision }} fields={[{ key: 'comments', label: 'Observations and comments', type: 'area', required: needs }]} done="Decision recorded; the applicant is notified" />
+    <Act label={label} action="ministry.review" variant={variant} size="md" fixed={{ orgId: o!.id, decision }} initial={decision === 'approve' && o!.type === 'ngo' ? { checked: Number(o!.form.crechesRun) || 0 } : {}} fields={[...(decision === 'approve' && o!.type === 'ngo' ? [{ key: 'checked', label: `Creches run that were checked, out of ${Number(o!.form.crechesRun) || 0} (documents, State support letter, sample visit)`, type: 'number' as const, required: true, hint: 'Unchecked creches count half in matching' }] : []), { key: 'comments', label: 'Observations and comments', type: 'area', required: needs }]} done="Decision recorded; the applicant is notified" />
   );
   return (
     <div className="space-y-5">
@@ -59,10 +66,17 @@ function Queue({ selected, select, data }: { selected: string; select: (id: stri
               {o.type === 'agency' && decide('Reject', 'reject', true, 'danger')}
             </div>
           </Card>
-          <Details o={o} />
+          {seen?.id === o.id ? <Details o={{ ...o, form: seen.form }} /> : <Details o={o} />}
         </>
       )}
-      <Card><SectionTitle title="All organisations" /><Table head={['Name', 'Type', 'State', 'Tier', 'Status']} rows={data.orgs.map((x) => [x.name, ROLE_NAME[x.type], x.state ?? '—', x.tier ?? '—', <Status key="s" value={x.status} />])} /></Card>
+      {changes.length > 0 && (
+        <Card>
+          <SectionTitle title="Bank account changes to check" sub="Confirm the new account with a small test transfer (simulated) before approving. The old account stays in use until then." />
+          <Table head={['NGO', 'Asked on', 'Note', '']} rows={changes.map((x) => [x.name, showDate(x.bankChange!.on), x.bankChange!.comments ?? '—',
+            <span key="a" className="flex flex-wrap gap-1"><Restricted org={x} label="View the new account" /><Act label="Approve" action="bank.review" fixed={{ orgId: x.id, approve: true }} fields={[{ key: 'testTransfer', label: 'The small test transfer confirmed the account name', type: 'check', required: true }]} done="Bank account changed" /><Act label="Refuse" action="bank.review" variant="danger" fixed={{ orgId: x.id, approve: false }} fields={[{ key: 'comments', label: 'Reason', type: 'area', required: true }]} /></span>])} />
+        </Card>
+      )}
+      <Card><SectionTitle title="All organisations" /><Table head={['Name', 'Type', 'State', 'Tier', 'Status', '']} rows={data.orgs.map((x) => [x.name, ROLE_NAME[x.type], x.state ?? '—', x.tier ?? '—', <Status key="s" value={x.status} />, <Restricted key="r" org={x} />])} /></Card>
     </div>
   );
 }
@@ -150,10 +164,12 @@ function Users() {
   const { data } = useSession();
   return (
     <Card>
-      <SectionTitle title="Users" sub="State logins are created by default in the portal. The Ministry creates Ministry accounts with a temporary password valid for 72 hours. No one can change their own access."
+      <SectionTitle title="Users" sub="State logins are created by default in the portal. The Ministry creates Ministry accounts with a temporary password valid for 72 hours, and edits Ministry and State users. Organisations manage their own users. No one can change their own access."
         right={<Act label="Add a Ministry user" action="user.create" fixed={{ role: 'ministry' }} fields={[{ key: 'name', label: 'Name', type: 'text', required: true }, { key: 'username', label: 'Email (username)', type: 'text', required: true }, { key: 'password', label: 'Temporary password', type: 'password', required: true }]} done="Account created" />} />
-      <Table head={['Name', 'Role', 'Username', 'State', 'Access', '']} rows={data!.users.map((u) => [u.name, ROLE_NAME[u.role], u.username, u.state ?? '—', u.active ? (u.mustReset ? 'Temporary password' : 'On') : 'Off',
-        u.id !== data!.me!.id ? <Act key="t" label={u.active ? 'Switch off' : 'Switch on'} action="user.toggle" variant="ghost" fixed={{ id: u.id }} /> : ''])} />
+      <Table head={['Name', 'Role', 'Username', 'State', 'Access', '']} rows={data!.users.map((u) => [u.name, u.permission ? `${ROLE_NAME[u.role]} · ${u.permission}` : ROLE_NAME[u.role], u.username, u.state ?? '—', u.active ? (u.mustReset ? 'Temporary password' : 'On') : 'Off',
+        u.id !== data!.me!.id ? <span key="t" className="flex gap-1">
+          {(u.role === 'ministry' || u.role === 'state') && <Act label="Edit" action="user.edit" variant="ghost" fixed={{ id: u.id }} initial={{ name: u.name, username: u.username, state: u.state ?? '' }} fields={[{ key: 'name', label: 'Name', type: 'text', required: true }, { key: 'username', label: 'Email (username)', type: 'text', required: true }, ...(u.role === 'state' ? [{ key: 'state', label: 'State (area)', type: 'select' as const, required: true, options: STATES }] : [])]} />}
+          <Act label={u.active ? 'Switch off' : 'Switch on'} action="user.toggle" variant="ghost" fixed={{ id: u.id }} /></span> : ''])} />
     </Card>
   );
 }
@@ -205,6 +221,7 @@ function Records() {
           <Act label="Reset demo data" action="demo.reset" variant="danger" note="All changes are removed and the sample data is loaded again." done="Demo data reset" />
         </div>
       </Card>
+      <WhoLooked views={data!.views} title="Views of restricted data" />
       <Card><SectionTitle title="Points still to be confirmed" sub="The portal uses the default written in the FRS for each." /><ul className="list-disc pl-5 text-sm">{OPEN_POINTS.map((p) => <li key={p}>{p}</li>)}</ul></Card>
       <Card><SectionTitle title="Record of changes" sub="History cannot be edited." right={<Button size="sm" variant="ghost" onClick={exportCsv}>Export CSV</Button>} />{data!.log.length ? <Table head={['Date', 'Who', 'What']} rows={data!.log.map((l) => [showDate(l.at), l.by, l.text])} /> : <Empty title="No change yet" />}</Card>
     </div>

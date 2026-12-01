@@ -31,7 +31,13 @@ function organisation(id: string, type: OrgType, name: string, username: string,
   const o = db.orgs[db.orgs.length - 1];
   if (status === 'approved') {
     o.approvedOn = db.today;
-    if (type === 'ngo') { o.tier = tierFor(o); o.score = 60; rescore(o); }
+    if (type === 'ngo') {
+      o.tier = tierFor(o); o.score = 60; o.tierSince = db.today;
+      // one NGO still has creches waiting for a sample visit
+      o.checkedCreches = id === 'ngo-gram' ? 0 : Number(o.form.crechesRun);
+      o.capacityConfirmed = id === 'ngo-sahyog';
+      rescore(o);
+    }
     if (type !== 'agency') { o.onboarding = sampleForm(ONBOARDING[type], type === 'funder' ? { sites: district, prefStates: [String(form.state)] } : {}); o.onboardedOn = db.today; }
   }
   if (status === 'checking') o.submittedOn = '2026-11-27';
@@ -53,7 +59,7 @@ function build() {
       { id: 'gl-2', title: 'Who can join', version: 1, startsOn: '2026-06-01', text: 'NGOs registered as a Trust, Society or Section 8 Company with at least 3 years of experience, 12A, 80G and CSR-1. Funders are companies or company foundations with CSR-1. Audit agencies are listed after the Ministry validates their documents.' },
     ],
     rules: [{ id: 'rule-1', version: 1, startsOn: '2026-06-01', status: 'Active', distance: { slum: 50, rural: 100, construction: 75, industrial: 75 }, weights: { nearness: 3, experience: 3, performance: 2, capacity: 1, community: 1, fairShare: 0.5 }, funderWeights: 'To be set by the Ministry' }],
-    rate: { crecheCost: { slum: STANDARD_COST, rural: STANDARD_COST, construction: STANDARD_COST, industrial: STANDARD_COST }, auditVisitFee: 12000, auditReportFee: 8000, effectiveOn: '2026-06-01', version: 1 },
+    views: [], rate: { crecheCost: { slum: STANDARD_COST, rural: STANDARD_COST, construction: STANDARD_COST, industrial: STANDARD_COST }, auditVisitFee: 12000, auditReportFee: 8000, effectiveOn: '2026-06-01', version: 1 },
   });
   user({ id: 'u-ministry', role: 'ministry', username: 'ministry@demo.test', name: 'Ministry Administrator' });
   for (const [id, state] of [['u-od', 'Odisha'], ['u-mh', 'Maharashtra'], ['u-jh', 'Jharkhand']]) user({ id, role: 'state', username: `state.${state.toLowerCase()}@demo.test`, name: `State of ${state}`, state, mustReset: id === 'u-jh' });
@@ -104,7 +110,7 @@ function build() {
   d('agency.declare', `u-${conn1.agencyId}`, { connId: k1, interest: false });
   d('payment.match', `u-${conn1.agencyId}`, { connId: k1, payId: first });
   goTo('2026-07-01');
-  for (const name of ['Harichandanpur Creche 1', 'Harichandanpur Creche 2', 'Harichandanpur Creche 3']) d('creche.add', 'u-ngo-sahyog', { connId: k1, name, address: `${name}, Keonjhar`, anganwadi: 'Harichandanpur Anganwadi centre', building: 'Community hall', hours: '8 am to 4 pm', workers: 2, startDate: '2026-07-01' });
+  for (const name of ['Harichandanpur Creche 1', 'Harichandanpur Creche 2', 'Harichandanpur Creche 3']) d('creche.add', 'u-ngo-sahyog', { connId: k1, name, address: `${name}, Keonjhar`, anganwadi: 'Harichandanpur Anganwadi centre', building: 'Community hall', hours: '8 am to 4 pm', workers: 2, startDate: '2026-07-01', bankAccount: '220000000141', bankIfsc: 'DEMO0001234' });
   d('start.report', 'u-ngo-sahyog', { connId: k1, note: 'All three creches open', photos: '3 photos with date and place' });
   d('start.confirm', 'u-od', { connId: k1 });
   conn1.crecheList.forEach((k) => (k.enrolled = 20));

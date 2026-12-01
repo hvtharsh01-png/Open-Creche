@@ -1,5 +1,5 @@
 // What each signed-in user may see (Annexure A: Who sees what), with their tasks and numbers.
-import { CHILDREN_PER_CRECHE, money } from '../shared/frs.js';
+import { CHILDREN_PER_CRECHE, ONBOARDING, REGISTRATION, money } from '../shared/frs.js';
 import type { Account, Connection, FormData, Insight, Org, PublicInfo, Snapshot, Task } from '../shared/types.js';
 import { childrenReached, creditLevel, missingDates, onTimeShare, openCreches } from './rules.js';
 import { addresses, db } from './store.js';
@@ -12,6 +12,31 @@ const incomeBand = (f: FormData) => {
 };
 const mask = (v: unknown) => (v ? `XXXX${String(v).slice(-4)}` : undefined);
 
+const MONEY = ['income1', 'income2', 'income3', 'grants'];
+const BANK = ['bankName', 'account', 'account2', 'ifsc'];
+const CONTACT = ['signName', 'signRole', 'signEmail', 'signMobile', 'csrContact', 'finContact'];
+const documentKeys = (o: Org) => REGISTRATION[o.type].flatMap((s) => s.fields).filter((f) => f.type === 'file').map((f) => f.key);
+const contactKeys = (o: Org) => (o.type === 'agency' ? [] : ONBOARDING[o.type].filter((s) => s.title === 'Governance contacts').flatMap((s) => s.fields.map((f) => f.key)));
+const without = (f: FormData, keys: string[]) => Object.fromEntries(Object.entries(f).filter(([k]) => !keys.includes(k))) as FormData;
+
+/** the profile with documents, money figures, bank details and contacts taken out */
+function open(o: Org): Org {
+  return { ...o, form: without(o.form, [...documentKeys(o), ...MONEY, ...BANK, ...CONTACT]), onboarding: o.onboarding ? without(o.onboarding, contactKeys(o)) : undefined, bankChange: o.bankChange ? { ...o.bankChange, account: '', ifsc: '', bankName: '', cheque: '' } : undefined };
+}
+
+/** the restricted details this viewer may open, following Annexure A; null when they may not */
+export function restrictedForm(a: Account, o: Org): { form: FormData; what: string; bankChange?: Org['bankChange'] } | null {
+  const full = { ...o.form, account: mask(o.form.account) ?? '', account2: undefined } as unknown as FormData;
+  const change = o.bankChange ? { ...o.bankChange, account: mask(o.bankChange.account)! } : undefined;
+  if (a.orgId === o.id) return a.role === 'worker' ? null : { form: full, what: 'Own details', bankChange: change };
+  if (a.role === 'ministry') return { form: full, what: 'Documents, money figures, contacts and bank details (partly hidden)', bankChange: change };
+  if (a.role === 'state') return o.type === 'ngo' && o.state === a.state ? { form: without(o.form, BANK), what: 'Documents, money figures and contacts' } : null;
+  if (!connected(a, o.id)) return null;
+  if (a.role === 'funder' && o.type === 'ngo') return { form: pick(o.form, [...BANK.filter((k) => k !== 'account2'), ...CONTACT]), what: 'Bank details and contacts' };
+  if (a.role === 'agency' && o.type === 'ngo') return { form: without(o.form, ['account2']), what: 'Documents, money figures, contacts and bank details' };
+  return null;
+}
+
 function connected(a: Account, orgId: string) {
   return db.connections.some((c) => (c.ngoId === orgId && (c.funderId === a.orgId || c.agencyId === a.orgId)) || (c.funderId === orgId && (c.ngoId === a.orgId || c.agencyId === a.orgId)));
 }
@@ -19,25 +44,25 @@ function connected(a: Account, orgId: string) {
 /** the profile of another organisation, cut down to what this viewer may see */
 function visibleOrg(a: Account, o: Org): Org | null {
   if (o.id === a.orgId) return { ...o, form: { ...o.form, account: mask(o.form.account), account2: mask(o.form.account2) } };
-  const base: Org = { ...o, form: {}, history: [], reviewComments: '', flags: [], onboarding: undefined };
-  if (a.role === 'ministry') return { ...o, form: { ...o.form, account: mask(o.form.account), account2: mask(o.form.account2) } };
+  const base: Org = { ...o, form: {}, history: [], reviewComments: '', flags: [], onboarding: undefined, bankChange: undefined };
+  if (a.role === 'ministry') return open(o);
   if (a.role === 'state') {
     if (o.type === 'ngo') {
-      if (o.state === a.state) return { ...o, form: { ...o.form, account: undefined, account2: undefined, ifsc: undefined }, reviewComments: '' };
-      return { ...base, form: pick(o.form, PUBLIC_NGO), scoreParts: undefined };
+      if (o.state === a.state) return { ...open(o), reviewComments: '', bankChange: undefined };
+      return { ...base, form: pick(o.form, PUBLIC_NGO), scoreParts: undefined, quarters: undefined, bankChange: undefined };
     }
-    if (o.type === 'funder') return { ...base, form: pick(o.form, ['orgType', 'state', 'credit']), onboarding: o.onboarding ? { prefStates: o.onboarding.prefStates, childcare: o.onboarding.childcare } : undefined };
+    if (o.type === 'funder') return { ...base, bankChange: undefined, form: pick(o.form, ['orgType', 'state', 'credit']), onboarding: o.onboarding ? { prefStates: o.onboarding.prefStates, childcare: o.onboarding.childcare } : undefined };
     return { ...base, form: pick(o.form, ['orgType', 'workStates', 'languages']) };
   }
   if (o.type === 'ngo') {
     if (o.status !== 'Approved' && !connected(a, o.id)) return null;
     if (a.role === 'funder') {
-      const bank = connected(a, o.id) ? pick(o.form, ['csr1', 'bankName', 'account', 'ifsc']) : {};
-      return { ...base, form: { ...pick(o.form, PUBLIC_NGO), incomeRange: incomeBand(o.form), documents: 'Checked', ...bank }, scoreParts: o.scoreParts, history: o.history.filter((h) => h.text.startsWith('Action')) };
+      const linked = connected(a, o.id);
+      return { ...base, form: { ...pick(o.form, linked ? [...PUBLIC_NGO, 'csr1'] : PUBLIC_NGO), incomeRange: incomeBand(o.form), documents: 'Checked' }, scoreParts: o.scoreParts, history: o.history.filter((h) => h.text.startsWith('Action')), bankChange: linked && o.bankChange ? { bankName: '', account: '', ifsc: '', cheque: '', on: o.bankChange.on, status: o.bankChange.status } : undefined };
     }
-    if (a.role === 'agency' && connected(a, o.id)) return { ...o, form: { ...o.form, account2: undefined } };
+    if (a.role === 'agency' && connected(a, o.id)) return open(o);
     // other NGOs see name, district, Tier and score only
-    return { ...base, form: { district: o.district }, scoreParts: undefined };
+    return { ...base, form: { district: o.district }, scoreParts: undefined, quarters: undefined };
   }
   if (o.type === 'funder') {
     if (connected(a, o.id)) return { ...base, form: pick(o.form, ['orgType', 'state']) };
@@ -47,7 +72,7 @@ function visibleOrg(a: Account, o: Org): Org | null {
   return connected(a, o.id) || a.role === 'ngo' || a.role === 'funder' ? { ...base, form: pick(o.form, ['workStates']) } : null;
 }
 
-function visibleConnection(a: Account, c: Connection): boolean {
+export function visibleConnection(a: Account, c: Connection): boolean {
   if (a.role === 'ministry') return true;
   if (a.role === 'state') return c.state === a.state;
   if (a.role === 'ngo' || a.role === 'worker') return c.ngoId === a.orgId;
@@ -67,6 +92,7 @@ function tasks(a: Account, connections: Connection[]): Task[] {
   }
   if (a.role === 'ministry') {
     db.orgs.filter((o) => o.status === 'Being checked').forEach((o) => add(`Check application: ${o.name}`, o.flags.join(' · ') || o.applicationId, `/ministry?org=${o.id}`, o.submittedOn, o.flags.includes('Late review')));
+    db.orgs.filter((o) => o.bankChange?.status === 'Waiting').forEach((o) => add(`Check bank change: ${o.name}`, 'The old account stays in use until then', '/ministry', o.bankChange!.on));
     db.presets.filter((p) => p.status === 'Draft').forEach((p) => add(`Issue preset: ${p.name}`, `Saved by ${p.savedBy}`, '/ministry?tab=presets'));
     db.grievances.filter((g) => g.handler === 'Ministry Administrator' && g.status !== 'Closed').forEach((g) => add(`Grievance ${g.ack}`, g.matter, '/grievances', g.replyBy));
     db.ngoRequests.filter((r) => r.status === 'Sent' && r.type !== 'New need').forEach((r) => add(`NGO ${r.type.toLowerCase()}`, r.text, '/ministry?tab=requests'));
@@ -115,6 +141,8 @@ function tasks(a: Account, connections: Connection[]): Task[] {
         else if (c.startConfirmedOn && !c.daily.some((r) => r.crecheId === k.id && r.date === db.today)) add(`Record today: ${k.name}`, c.number, '/daily', db.today);
       });
     }
+    if (a.role === 'funder') c.payments.filter((p) => c.fundingStop?.dues.includes(p.id) && (p.status === 'Promised' || p.status === 'Late')).forEach((p) => t(`Pay dues of ${money(p.amount)}`, p.dueOn, true, '?tab=payments'));
+    if (a.role === 'state' && c.status === 'Active' && c.fundingDeclared) t('Record the funding stop and dues', undefined, true, '?tab=payments');
     if (a.role === 'funder' && c.status === 'Active' && c.notified.includes('renewal') && !c.renewal) t('Decide on renewal', c.endsOn, false, '?tab=closing');
   }
   return out.sort((x, y) => Number(!!y.urgent) - Number(!!x.urgent) || (x.dueOn ?? '9').localeCompare(y.dueOn ?? '9')).slice(0, 20);
@@ -140,7 +168,7 @@ function insights(a: Account, connections: Connection[]): Insight[] {
 }
 
 export function snapshot(a: Account | null): Snapshot {
-  const empty: Snapshot = { today: db.today, me: null, org: null, orgs: [], needs: [], ngoRequests: [], requests: [], choices: [], connections: [], grievances: [], actions: [], notices: [], presets: [], guidelines: db.guidelines, rules: [], rate: db.rate, users: [], log: [], tasks: [], insights: [] };
+  const empty: Snapshot = { today: db.today, me: null, org: null, orgs: [], needs: [], ngoRequests: [], requests: [], choices: [], connections: [], grievances: [], actions: [], notices: [], presets: [], guidelines: db.guidelines, rules: [], rate: db.rate, users: [], log: [], tasks: [], insights: [], views: [] };
   if (!a) {
     // the public page needs names to raise a grievance against, and nothing else
     return { ...empty, orgs: db.orgs.filter((o) => (o.type === 'ngo' && o.status === 'Approved') || (o.type === 'agency' && o.status === 'Approved')).map((o) => ({ ...o, form: {}, history: [], reviewComments: '', flags: [], onboarding: undefined, scoreParts: undefined, score: undefined, applicationId: '' })) };
@@ -161,13 +189,15 @@ export function snapshot(a: Account | null): Snapshot {
     requests: db.requests.filter((r) => a.role === 'funder' || a.role === 'ministry' || r.ngoId === mine || (a.role === 'state' && db.needs.find((n) => n.id === r.needId)?.state === a.state)),
     choices: db.choices.filter((c) => a.role === 'ministry' || c.ngoId === mine || c.funderId === mine || (a.role === 'state' && db.needs.find((n) => n.id === c.needId)?.state === a.state)),
     // a creche worker sees and enters records only for the creches of their NGO
-    connections: worker ? connections.map((c) => ({ ...c, payments: [], log: [], comments: [], audits: [], reports: [] })) : connections,
+    connections: worker ? connections.map((c) => ({ ...c, payments: [], log: [], comments: [], audits: [], reports: [], bankAccount: undefined, fundingStop: undefined, fundingDeclared: undefined }))
+      : a.role === 'state' ? connections.map((c) => ({ ...c, bankAccount: undefined })) : connections,
+    views: worker ? [] : a.role === 'ministry' ? db.views.slice(0, 120) : db.views.filter((v) => !!mine && v.orgIds.includes(mine)).slice(0, 60),
     grievances: db.grievances.filter((g) => a.role === 'ministry' || (a.role === 'state' && g.state === a.state) || g.raisedById === (mine ?? a.id) || g.againstId === mine).map((g) => ({ ...g, publicMobile: g.publicMobile ? mask(g.publicMobile) : undefined })),
     actions: db.actions.filter((x) => a.role === 'ministry' || (a.role === 'state' && (x.state === a.state || x.step === 5)) || x.ngoId === mine || (a.role === 'funder' && connections.some((c) => c.ngoId === x.ngoId))),
     notices: db.notices.filter((n) => addr.has(n.to)).slice(0, 60),
     presets: db.presets.filter((p) => p.status === 'Approved' || a.role === 'ministry' || p.savedBy === (own?.name ?? a.name)),
     rules: db.rules,
-    users: a.role === 'ministry' ? db.accounts : a.role === 'ngo' ? db.accounts.filter((u) => u.role === 'worker' && u.orgId === mine) : [],
+    users: a.role === 'ministry' ? db.accounts : mine && !worker && (!a.permission || a.permission === 'Administrator') ? db.accounts.filter((u) => u.orgId === mine) : [],
     log: a.role === 'ministry' ? db.log.slice(0, 80) : [],
     tasks: tasks(a, connections),
     insights: insights(a, connections),

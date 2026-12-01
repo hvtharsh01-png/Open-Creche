@@ -1,9 +1,10 @@
 // Registration form (before approval), onboarding form (after approval) and the profile page.
 import { useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { DAYS, ONBOARDING, REGISTRATION, ROLE_NAME, addDays, money, sampleForm, showDate, validateForm } from '../../shared/frs';
+import { DAYS, ONBOARDING, PERMISSIONS, REGISTRATION, ROLE_NAME, addDays, money, sampleForm, showDate, validateForm } from '../../shared/frs';
 import type { FormData, Org } from '../../shared/types';
 import { Act, Sections } from '../components/forms';
+import { WhoLooked } from '../components/Restricted';
 import { Button, Card, Facts, Note, PageHeader, SectionTitle, Status, Table } from '../components/ui';
 import { useSession } from '../lib/session';
 import { useT } from '../lib/i18n';
@@ -108,6 +109,8 @@ export function Profile() {
   const o = data?.org;
   if (!me) return <Navigate to="/login" replace />;
   const worker = data.users.find((u) => u.role === 'worker');
+  const admin = !me.permission || me.permission === 'Administrator';
+  const staff = data.users.filter((u) => u.permission);
   return (
     <div className="space-y-5">
       <PageHeader eyebrow={tr(ROLE_NAME[me.role])} title={me.name} sub={`Username ${me.username}`} right={o && me.role !== 'worker' ? <Status value={o.status} /> : undefined} />
@@ -117,7 +120,7 @@ export function Profile() {
       </Card>
       {o && me.role !== 'worker' && (
         <>
-          {me.role === 'ngo' && (
+          {me.role === 'ngo' && admin && (
             <Card>
               <SectionTitle title="Creche worker login" sub="Each NGO gets one creche worker login, with a contact name and mobile number, used for all its creches."
                 right={worker ? <span className="flex gap-2"><Act label="Change contact" action="worker.edit" variant="ghost" initial={{ name: worker.name, mobile: worker.username }} fields={[{ key: 'name', label: 'Contact name', type: 'text', required: true }, { key: 'mobile', label: 'Mobile number', type: 'text', required: true }]} done="Contact saved" /><Act label={worker.active ? 'Switch off' : 'Switch on'} action="user.toggle" variant={worker.active ? 'danger' : 'primary'} fixed={{ id: worker.id }} /></span>
@@ -125,6 +128,22 @@ export function Profile() {
               <p className="text-xs text-muted">{worker ? `${worker.name} · username ${worker.username} · ${worker.active ? 'on' : 'switched off'}` : 'No creche worker login yet.'}</p>
             </Card>
           )}
+          {admin && (
+            <Card>
+              <SectionTitle title="Users of your organisation" sub="The signing person is the administrator and adds users with defined access. Only the signing person signs. No one can change their own access."
+                right={<Act label="Add a user" action="org.user.create" initial={{ permission: 'Programme' }} fields={[{ key: 'name', label: 'Name', type: 'text', required: true }, { key: 'email', label: 'Email (username)', type: 'text', required: true }, { key: 'permission', label: 'Access', type: 'select', required: true, options: PERMISSIONS }, { key: 'password', label: 'Temporary password', type: 'password', required: true }]} note="The user sets a new password at first login. The temporary password lasts 72 hours." done="User added" />} />
+              <Table head={['Name', 'Username', 'Access', 'Status', '']} empty="No other user yet" rows={staff.map((u) => [u.name, u.username, u.permission, u.active ? (u.mustReset ? 'Temporary password' : 'On') : 'Off',
+                u.id !== me.id ? <span key="a" className="flex gap-1"><Act label="Edit" action="user.edit" variant="ghost" fixed={{ id: u.id }} initial={{ name: u.name, username: u.username, permission: u.permission! }} fields={[{ key: 'name', label: 'Name', type: 'text', required: true }, { key: 'username', label: 'Email (username)', type: 'text', required: true }, { key: 'permission', label: 'Access', type: 'select', required: true, options: PERMISSIONS }]} /><Act label={u.active ? 'Switch off' : 'Switch on'} action="user.toggle" variant="ghost" fixed={{ id: u.id }} /></span> : ''])} />
+            </Card>
+          )}
+          {me.role === 'ngo' && o.status === 'Approved' && (
+            <Card>
+              <SectionTitle title="Bank account" sub="Any change needs a new Ministry check. The account on record stays in use until then."
+                right={admin && o.bankChange?.status !== 'Waiting' ? <Act label="Change bank account" action="bank.change" initial={{ bankName: o.name }} fields={[{ key: 'bankName', label: 'Bank account name', type: 'text', required: true, hint: 'Must match the organisation name' }, { key: 'account', label: 'Account number', type: 'text', required: true }, { key: 'account2', label: 'Account number again', type: 'text', required: true }, { key: 'ifsc', label: 'IFSC', type: 'text', required: true }, { key: 'cheque', label: 'Cancelled cheque', type: 'file', required: true }]} note="Use made-up numbers in this demo." done="Sent to the Ministry" /> : undefined} />
+              <Facts items={[['Account on record', String(o.form.account ?? '—')], ['IFSC', String(o.form.ifsc ?? '')], ['Change asked on', o.bankChange ? showDate(o.bankChange.on) : undefined], ['Change status', o.bankChange?.status], ['Ministry note', o.bankChange?.status === 'Refused' ? o.bankChange.comments : undefined]]} />
+            </Card>
+          )}
+          <WhoLooked views={data.views} />
           <div className="flex flex-wrap gap-3 text-sm font-bold text-brand-700">
             <Link to="/registration">Registration</Link>
             {o.type !== 'agency' && (o.status === 'Approved' || o.status === 'Active') && <Link to="/onboarding">Onboarding</Link>}

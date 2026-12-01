@@ -76,7 +76,7 @@ function Header() {
                 <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-100 text-brand-800"><UserRound className="h-4 w-4" /></span>
                 <span className="hidden max-w-[170px] leading-tight md:block">
                   <span className="block truncate text-xs font-extrabold">{me.name}</span>
-                  <span className="block text-[10px] font-semibold text-muted">{tr(ROLE_NAME[me.role])}</span>
+                  <span className="block text-[10px] font-semibold text-muted">{tr(ROLE_NAME[me.role])}{me.permission ? ` · ${me.permission}` : ''}</span>
                 </span>
               </Link>
               <button onClick={() => { signOut(); nav('/'); }} aria-label={tr('Sign out')} className="grid h-9 w-9 place-items-center rounded-full border border-brand-200 bg-white text-muted hover:text-bad"><LogOut className="h-4 w-4" /></button>

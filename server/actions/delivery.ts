@@ -1,6 +1,6 @@
 // Agreements, payments, creche delivery, audit and closing of a connection.
 import { DAYS, addDays, daysBetween, money } from '../../shared/frs.js';
-import type { Account, Audit, Connection, Party, Signature } from '../../shared/types.js';
+import type { Account, Audit, Connection, ImpactRow, Party, Signature } from '../../shared/types.js';
 import { assignAgency, openDue, refreshNeed, refreshRequests, rescore } from '../rules.js';
 import { account, after, check, conn, connLog, db, needById, nextId, notify, org, role } from '../store.js';
 import type { Handler } from './index.js';
@@ -93,13 +93,14 @@ export const deliveryActions: Record<string, Handler> = {
   },
   'payment.mark': ({ p, by }) => {
     const c = conn(String(p.connId)); const { a } = party(by, c, 'funder');
-    check(c.status === 'Active' || c.status === 'Completed', 'The connection is not active');
+    const owed = !!c.fundingStop?.dues.includes(String(p.payId));
+    check(c.status === 'Active' || c.status === 'Completed' || owed, 'The connection is not active');
     const pay = c.payments.find((x) => x.id === p.payId);
     check(pay && pay.dueOn && ['Promised', 'Late'].includes(pay.status), 'This part is not open for payment');
     check(!paused(c), 'All payments are stopped after a pause or serious breach');
     if (pay!.part === 4) check(c.closing.signedOn, 'The held amount is paid after the closing certificate is signed');
-    else if (pay!.part > 1) check(pay!.release.funder && pay!.release.ngo, 'The funder and NGO first sign the release note');
-    if (pay!.part === 3) check(!blockedAudit(c), 'The next payment is held until the State officer accepts the fix plan');
+    else if (pay!.part > 1 && !owed) check(pay!.release.funder && pay!.release.ngo, 'The funder and NGO first sign the release note');
+    if (pay!.part === 3 && !owed) check(!blockedAudit(c), 'The next payment is held until the State officer accepts the fix plan');
     const amount = Number(p.amount), ref = text(p.ref, 40);
     check(amount > 0 && amount <= pay!.amount && text(p.date) && ref, 'Enter the amount, date and bank reference');
     check(String(p.date) <= db.today, 'The payment date cannot be in the future');
@@ -109,6 +110,7 @@ export const deliveryActions: Record<string, Handler> = {
       // part payment: record it and keep the rest of the part open
       c.payments.splice(c.payments.indexOf(pay!) + 1, 0, { ...pay!, id: nextId('pay'), amount: pay!.amount - amount, label: `${pay!.label} (balance)`, status: 'Promised', bankRef: undefined, paidOn: undefined, paidAmount: undefined });
       pay!.amount = amount;
+      if (owed) c.fundingStop!.dues.push(c.payments[c.payments.indexOf(pay!) + 1].id);
     }
     Object.assign(pay!, { status: 'Marked paid', paidAmount: amount, paidOn: String(p.date), bankRef: ref });
     connLog(c, nameOf(a), `Marked paid ${money(amount)} (ref ${ref})`);
@@ -160,6 +162,10 @@ export const deliveryActions: Record<string, Handler> = {
     const c = conn(String(p.connId)); const { a } = party(by, c, 'ngo'); active(c);
     check(c.crecheList.length < c.creches, 'All creches of this connection are registered');
     check(text(p.name) && text(p.address) && text(p.anganwadi) && text(p.building) && text(p.hours) && Number(p.workers) >= 1 && text(p.startDate), 'Fill every creche detail');
+    if (!c.bankAccount) {
+      check(/^[0-9]{9,18}$/.test(text(p.bankAccount)) && /^[A-Z]{4}0[A-Z0-9]{6}$/.test(text(p.bankIfsc)), 'Give the separate bank account of this connection: account number and IFSC');
+      c.bankAccount = { account: text(p.bankAccount), ifsc: text(p.bankIfsc) };
+    }
     c.crecheList.push({ id: nextId('creche'), name: text(p.name, 60), address: text(p.address), anganwadi: text(p.anganwadi), building: text(p.building), hours: text(p.hours), workers: Number(p.workers), startDate: text(p.startDate), enrolled: 0 });
     connLog(c, nameOf(a), `Creche registered: ${text(p.name, 60)}`);
     return { ok: true };
@@ -177,7 +183,9 @@ export const deliveryActions: Record<string, Handler> = {
     const c = conn(String(p.connId)); const { a } = party(by, c, 'state'); active(c);
     check(c.startReport && !c.startConfirmedOn, 'No start report is waiting');
     c.startConfirmedOn = db.today;
-    c.reports.push({ id: nextId('rep'), period: c.creches && (org(c.ngoId).tier ?? 4) >= 3 ? 'Monthly report 1' : 'Quarter 1 report', dueOn: after((org(c.ngoId).tier ?? 4) >= 3 ? 30 : 90), status: 'Due' });
+    // trial period: the first connection of a Tier 3 or 4 NGO reports every month
+    const trial = (org(c.ngoId).tier ?? 4) >= 3 && !db.connections.some((x) => x.id !== c.id && x.ngoId === c.ngoId && x.startConfirmedOn);
+    c.reports.push({ id: nextId('rep'), period: trial ? 'Monthly report 1' : 'Quarter 1 report', dueOn: after(trial ? 30 : 90), status: 'Due' });
     c.audits.push({ id: nextId('aud'), quarter: 'Quarter 1', agencyId: c.agencyId!, sample: sample(c), status: 'Planned' });
     openDue(c); refreshNeed(needById(c.needId));
     connLog(c, a.name, 'State confirmed the creches are running');
@@ -280,6 +288,7 @@ export const deliveryActions: Record<string, Handler> = {
     x.status = p.result === 'At risk' ? 'At risk' : 'Passed';
     x.findings = `Visit ${text(p.visit)}. ${text(p.findings)} · Evidence: ${text(p.evidence)}`;
     x.on = db.today; x.replyBy = after(DAYS.auditReply);
+    org(c.ngoId).capacityConfirmed = true;
     if (x.status === 'Passed') openDue(c);
     const n = c.audits.length + 1;
     if (daysBetween(db.today, c.endsOn) > 90) c.audits.push({ id: nextId('aud'), quarter: `Quarter ${n}`, agencyId: c.agencyId!, sample: sample(c), status: 'Planned' });
@@ -334,7 +343,12 @@ export const deliveryActions: Record<string, Handler> = {
     check(a.orgId === c.agencyId && !c.finalReport, 'The final report is already filed');
     check(c.audits.some((x) => x.status === 'Passed' || x.status === 'At risk'), 'File at least one quarterly audit first');
     check(text(p.note), 'Write the final report');
-    c.finalReport = { on: db.today, note: text(p.note) };
+    let impact: ImpactRow[] | undefined;
+    if (p.impact) {
+      impact = [1, 2, 3].map((i) => ({ indicator: text(p[`ind${i}`], 80), start: text(p[`start${i}`], 40), middle: text(p[`middle${i}`], 40), end: text(p[`end${i}`], 40) })).filter((r) => r.start || r.middle || r.end);
+      check(impact.length && impact.every((r) => r.indicator && r.start && r.middle && r.end), 'An impact report needs the start, middle and end figure of each indicator');
+    }
+    c.finalReport = { on: db.today, note: text(p.note), impact };
     c.audits = c.audits.filter((x) => x.status !== 'Planned');
     notify(everyone(c), 'Final audit report filed', `${c.number}: the NGO can now attach the closing documents.`, link(c));
     return { ok: true };

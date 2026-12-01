@@ -8,6 +8,9 @@ import { LangProvider } from './lib/i18n';
 import { SessionProvider } from './lib/session';
 import { ToastProvider } from './lib/toast';
 
+// the saved copy of the app is only for the built site; it would get in the way during development
+if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <BrowserRouter>

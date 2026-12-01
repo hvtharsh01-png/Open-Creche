@@ -16,6 +16,19 @@ export const STATE_CODE: Record<string, string> = { Odisha: 'OD', Maharashtra: '
 /** the local language of a State; the creche worker screens open in it */
 export const LOCAL_LANGUAGE: Record<string, LangCode> = { Odisha: 'or', Maharashtra: 'mr', Jharkhand: 'hi', 'Madhya Pradesh': 'hi', 'Tamil Nadu': 'ta', 'West Bengal': 'bn', 'Uttar Pradesh': 'hi', Rajasthan: 'hi', Bihar: 'hi' };
 
+/** actions a user added by an organisation may use; the Administrator (signing person) may use all */
+const EVERYONE = ['password.change', 'language.set', 'notice.read', 'view.open', 'match.run'];
+const PERMITTED: Record<string, string[]> = {
+  Programme: ['request.post', 'request.withdraw', 'choice.create', 'choice.respond', 'basket.commit', 'filters.save', 'interest.add', 'message.send', 'ngoRequest.add', 'creche.add', 'start.report', 'report.submit', 'fixplan.submit', 'audit.dispute', 'agreement.comment', 'amendment.add', 'grievance.raise', 'grievance.reply', 'grievance.appeal', 'action.reply', 'agency.declare', 'audit.submit', 'audit.second', 'audit.final'],
+  Finance: ['payment.mark', 'payment.confirm', 'payment.proof', 'payment.match', 'report.submit', 'message.send', 'grievance.raise'],
+  'View only': [],
+};
+export const PERMISSIONS = [['Programme', 'Programme: matching, creches, reports and audits'], ['Finance', 'Finance: payments and reports'], ['View only', 'View only']] as [string, string][];
+export const canDo = (permission: string | undefined, action: string) => !permission || permission === 'Administrator' || EVERYONE.includes(action) || !!PERMITTED[permission]?.includes(action);
+/** weights of the last four quarters in the performance score, newest first */
+export const QUARTER_WEIGHTS = [40, 30, 20, 10];
+export const IMPACT_INDICATORS = ['Children underweight', 'Children stunted', 'Average attendance'];
+
 export const CRECHE_TYPES: { id: CrecheType; label: string; distanceKm: number }[] = [
   { id: 'slum', label: 'Urban slum', distanceKm: 50 },
   { id: 'rural', label: 'Rural', distanceKm: 100 },

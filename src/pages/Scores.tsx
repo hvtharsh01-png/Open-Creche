@@ -1,7 +1,8 @@
 // Tiers, performance score, funder credit and impact.
-import { CHILDREN_PER_CRECHE, CREDIT_LEVELS, IMPACT_STAGES, TIERS, TIER_MOVES, money, showDate } from '../../shared/frs';
+import { CHILDREN_PER_CRECHE, CREDIT_LEVELS, IMPACT_STAGES, TIERS, TIER_MOVES, daysBetween, money, showDate } from '../../shared/frs';
 import type { Org } from '../../shared/types';
 import { Act } from '../components/forms';
+import { Restricted } from '../components/Restricted';
 import { Card, Empty, Note, PageHeader, Pill, ProgressBar, ScoreRing, SectionTitle, Table } from '../components/ui';
 import { useSession } from '../lib/session';
 
@@ -10,6 +11,8 @@ function Score({ o }: { o: Org }) {
     <Card>
       <SectionTitle title="Performance score" sub="0 to 100, updated each quarter from proof. A new NGO starts at 60 until the first quarterly review." right={<ScoreRing score={o.score ?? 60} size={64} />} />
       {(o.badges ?? []).map((b) => <Pill key={b} tone="ok">{b}</Pill>)}
+      {o.noNewConnections && <Note tone="warn">Score below 50 two quarters in a row: no new connections; current work continues under watch.</Note>}
+      {o.quarters?.length ? <div className="mt-3"><div className="mb-1 text-xs font-bold text-muted">Last four quarters carry 40, 30, 20 and 10%. A quarter without proof is left out and its weight is shared.</div><Table head={['Quarter', 'Score', 'Weight']} rows={o.quarters.map((q) => [q.label, q.score, `${q.weight}%`])} /></div> : null}
       <div className="mt-3 space-y-3">
         {(o.scoreParts ?? []).map((p) => (
           <div key={p.part}>
@@ -49,8 +52,12 @@ export default function Scores() {
       {(me.role === 'state' || me.role === 'ministry') && (
         <Card>
           <SectionTitle title="NGOs" />
-          <Table head={['NGO', 'State', 'Tier', 'Score', 'Status', '']} rows={ngos.map((o) => [o.name, o.state, o.tier, o.score, o.status,
-            me.role === 'state' && me.state === o.state ? <Act key="m" label="Move Tier" action="tier.move" fixed={{ ngoId: o.id }} fields={[{ key: 'tier', label: 'New Tier', type: 'select', required: true, options: TIERS.map((t) => [String(t.tier), `${t.tier} ${t.name}`]) }, { key: 'reason', label: 'Reason', type: 'area', required: true }]} /> : ''])} />
+          <Table head={['NGO', 'State', 'Tier', 'Score', 'Creches checked', 'Status', '']} rows={ngos.map((o) => [o.name, o.state, o.tier, o.score, `${o.checkedCreches ?? 0} of ${Number(o.form.crechesRun) || 0}`, o.status,
+            me.role === 'ministry' || me.state === o.state ? <span key="m" className="flex flex-wrap gap-1">
+              {me.role === 'state' && <Act label="Move Tier" action="tier.move" fixed={{ ngoId: o.id }} fields={[{ key: 'tier', label: 'New Tier', type: 'select', required: true, options: TIERS.map((t) => [String(t.tier), `${t.tier} ${t.name}`]) }, { key: 'reason', label: 'Reason', type: 'area', required: true }]} />}
+              <Act label="Record experience check" action="experience.check" variant="ghost" fixed={{ ngoId: o.id }} initial={{ creches: Number(o.form.crechesRun) || 0 }} fields={[{ key: 'creches', label: 'Creches run that are now checked', type: 'number', required: true }, { key: 'note', label: 'How: documents, State support letter, sample visit', type: 'area', required: true }]} />
+              <Restricted org={o} />
+            </span> : ''])} />
         </Card>
       )}
       {me.role === 'funder' && (
@@ -58,7 +65,7 @@ export default function Scores() {
           <Card>
             <SectionTitle title="Your recognition" sub="Public credit is shown only with consent and on-time payment of 90% or more. The weight of each funder score part is to be confirmed." />
             <div className="flex flex-wrap items-center gap-3 text-sm font-bold">
-              <Pill tone="ink">{level ?? 'No level yet'}</Pill> {children} children reached · {money(cs.flatMap((c) => c.payments).filter((p) => p.paidOn).reduce((s, p) => s + p.amount, 0))} paid · Credit choice: {String(own?.form.credit ?? '—')} · On-time payment {data!.insights.find((i) => i.label === 'On-time payment')?.value}
+              <Pill tone="ink">{level ?? 'No level yet'}</Pill> {children} children reached · {own?.approvedOn ? Math.floor(daysBetween(own.approvedOn, data!.today) / 365) + 1 : 0} year(s) active · {data!.connections.flatMap((c) => c.audits).filter((a) => a.status === 'Passed').length} audits passed · {money(cs.flatMap((c) => c.payments).filter((p) => p.paidOn).reduce((s, p) => s + p.amount, 0))} paid · Credit choice: {String(own?.form.credit ?? '—')} · On-time payment {data!.insights.find((i) => i.label === 'On-time payment')?.value}
             </div>
             {level && <Note>Certificate: {own?.name} is a {level} of the Open Creche Network, reaching {children} children. A sign with this name can be placed at the creches.</Note>}
           </Card>

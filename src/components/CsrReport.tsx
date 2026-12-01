@@ -28,6 +28,7 @@ export function CsrReport() {
     'Meals served': (c, p) => c.daily.filter((x) => in_(x.date, p)).reduce((s, x) => s + x.meals, 0),
     'Audit results': (c, p) => c.audits.filter((x) => in_(x.on, p)).map((x) => `${x.quarter}: ${x.status}`).join('; '),
     'Growth results': (c) => c.growth.map((g) => `${g.indicator} ${g.period}: ${g.value}`).join('; '),
+    'Impact report': (c) => (c.finalReport?.impact ?? []).map((r) => `${r.indicator}: ${r.start}, ${r.middle}, ${r.end}`).join('; '),
   };
   const connections = data!.connections.filter((c) => c.signedOn);
   const rows = connections.flatMap((c) => {

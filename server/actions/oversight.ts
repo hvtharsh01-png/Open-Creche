@@ -1,7 +1,7 @@
 // Grievances, action steps, Tiers and the Ministry's administration.
 import { ACTION_STEPS, CRECHE_TYPES, DAYS, TIERS, typeName } from '../../shared/frs.js';
 import type { ActionStep, CrecheType, Grievance, LangCode, RuleVersion } from '../../shared/types.js';
-import { rescore, tick, tierFor } from '../rules.js';
+import { rescore, reviewTier, tick, tierFor } from '../rules.js';
 import { Fail, account, after, check, db, log, nextId, notify, org, role } from '../store.js';
 import { sendOtp, useOtp } from './accounts.js';
 import type { Handler } from './index.js';
@@ -168,9 +168,9 @@ export const oversightActions: Record<string, Handler> = {
     check(income >= 0 && run >= 0, 'Enter income and creches run');
     o.form = { ...o.form, income3: o.form.income2, income2: o.form.income1, income1: income, crechesRun: run };
     const eligible = tierFor(o)!;
-    if (eligible < o.tier!) { const q = db.actions.some((x) => x.ngoId === o.id && x.step >= 1 && x.status !== 'Closed'); if (!q && (o.score ?? 0) >= 75) { o.tier = eligible; o.history.unshift({ at: db.today, text: `Moved up to Tier ${eligible}` }); } }
     if (eligible > o.tier!) notify(`state:${o.state}`, 'Tier conditions no longer met', `${o.name} now meets Tier ${eligible} only. The State decides whether to move it down.`, '/scores');
     o.history.unshift({ at: db.today, text: `Yearly update: income and creches run (meets Tier ${eligible})` });
+    reviewTier(o);
     return { eligible };
   },
   'tier.move': ({ p, by }) => {
@@ -179,7 +179,7 @@ export const oversightActions: Record<string, Handler> = {
     const tier = Number(p.tier) as 1 | 2 | 3 | 4;
     check(TIERS.some((t) => t.tier === tier) && tier !== o.tier && text(p.reason), 'Choose a different Tier and give the reason');
     o.history.unshift({ at: db.today, text: `Tier ${o.tier} to ${tier} by ${a.name}: ${text(p.reason)}` });
-    o.tier = tier;
+    o.tier = tier; o.tierSince = db.today;
     notify(o.id, 'Tier or score changes', `Tier ${tier}: ${text(p.reason)}`, '/scores');
     log(a.name, `${o.name}: Tier ${tier}`);
     return { ok: true };
