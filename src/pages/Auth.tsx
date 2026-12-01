@@ -3,27 +3,81 @@ import { Link, useNavigate } from 'react-router-dom';
 import { DEMO_PASSWORD, LANGUAGES, ROLE_NAME } from '../../shared/frs';
 import type { FormData, Role } from '../../shared/types';
 import { FieldInput, type UiField } from '../components/forms';
-import { Button, Card, Note, PageHeader } from '../components/ui';
+import { Button, Card, Note, PageHeader, cn } from '../components/ui';
 import { api } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useSession } from '../lib/session';
 import { useToast } from '../lib/toast';
 
-const DEMO: [Role, string, string, string][] = [
-  ['ministry', 'ministry@demo.test', 'Ministry Administrator', 'Applications, guidelines, rate cards'],
-  ['state', 'state.odisha@demo.test', 'State of Odisha', 'Needs, signing, grievances'],
-  ['state', 'state.jharkhand@demo.test', 'State of Jharkhand', 'First login: temporary password'],
-  ['ngo', 'sahyog@demo.test', 'Sahyog Childcare Trust', 'Tier 2, running creches'],
-  ['ngo', 'gramseva@demo.test', 'Gram Seva Society', 'Starter Tier, funding request'],
-  ['ngo', 'saksham@demo.test', 'Saksham Early Years', 'Agreement to sign'],
-  ['worker', '9000000001', 'Creche worker', 'Daily record, one login per NGO'],
-  ['funder', 'eastern@demo.test', 'Eastern Steel Foundation', 'Funds, pays, follows results'],
-  ['funder', 'coastal@demo.test', 'Coastal Energy Limited', 'Agreement waiting'],
-  ['funder', 'horizon@demo.test', 'Horizon Infra Foundation', 'Registration not yet sent'],
-  ['agency', 'verity@demo.test', 'Verity Audit Associates', 'Listed audit agency'],
-  ['agency', 'samiksha@demo.test', 'Samiksha and Company', 'Listed audit agency'],
-  ['agency', 'eastline@demo.test', 'Eastline Assurance', 'Listed audit agency'],
+/** demo accounts by user type: username, name, what to see there */
+const DEMO: [Role, [string, string, string][]][] = [
+  ['ministry', [['ministry@demo.test', 'Ministry Administrator', 'Applications, guidelines, rate cards']]],
+  ['state', [
+    ['state.odisha@demo.test', 'State of Odisha', 'Needs, running creches, grievances'],
+    ['state.maharashtra@demo.test', 'State of Maharashtra', 'An agreement waiting to be signed'],
+    ['state.jharkhand@demo.test', 'State of Jharkhand', 'First login: set a new password'],
+  ]],
+  ['ngo', [
+    ['sahyog@demo.test', 'Sahyog Childcare Trust', 'Tier 2, running creches'],
+    ['gramseva@demo.test', 'Gram Seva Society', 'Starter Tier, funding request'],
+    ['saksham@demo.test', 'Saksham Early Years Foundation', 'Agreement to sign'],
+  ]],
+  ['worker', [
+    ['9000000001', 'Creche worker, Sahyog', 'Three creches in Keonjhar, in Odia'],
+    ['9000000021', 'Creche worker, Gram Seva', 'One creche in Sundargarh, in Odia'],
+    ['9000000031', 'Creche worker, Saksham', 'One creche in Nashik, in Marathi'],
+  ]],
+  ['funder', [
+    ['eastern@demo.test', 'Eastern Steel Foundation', 'Funds, pays, follows results'],
+    ['coastal@demo.test', 'Coastal Energy Limited', 'Agreement waiting for signatures'],
+    ['horizon@demo.test', 'Horizon Infra Foundation', 'Registration not yet sent'],
+  ]],
+  ['agency', [
+    ['verity@demo.test', 'Verity Audit Associates', 'Audits the Keonjhar creches'],
+    ['samiksha@demo.test', 'Samiksha and Company', 'A new connection in Nashik'],
+    ['eastline@demo.test', 'Eastline Assurance', 'A new connection in Sundargarh'],
+  ]],
 ];
+
+/** pick the user type, then one of its accounts; one click signs in */
+function DemoAccounts({ busy, onPick }: { busy: string; onPick: (username: string) => void }) {
+  const { tr } = useT();
+  const [type, setType] = useState<Role>('ministry');
+  const accounts = DEMO.find(([role]) => role === type)![1];
+  return (
+    <Card>
+      <h2 className="text-[15px] font-bold">Demo accounts</h2>
+      <p className="mb-4 text-xs text-muted">Choose a user type, then click an account to sign in. All use the demo password <code className="rounded bg-brand-50 px-1">{DEMO_PASSWORD}</code>.</p>
+      <fieldset>
+        <legend className="mb-2 text-xs font-bold text-ink">1. User type</legend>
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {DEMO.map(([role]) => (
+            <label key={role} className={cn('flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-bold transition', type === role ? 'border-brand-600 bg-brand-50 text-brand-800' : 'border-brand-100 text-ink hover:border-brand-400')}>
+              <input type="radio" name="demo-type" className="h-4 w-4 shrink-0 accent-brand-600" checked={type === role} onChange={() => setType(role)} />
+              {tr(ROLE_NAME[role])}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="mt-5">
+        <div className="mb-2 text-xs font-bold text-ink">2. Account</div>
+        <div className="space-y-2">
+          {accounts.map(([user, name, hint]) => (
+            <button key={user} onClick={() => onPick(user)} disabled={!!busy} className="flex w-full items-center justify-between gap-3 rounded-xl border border-brand-100 px-3 py-2.5 text-left transition hover:border-brand-400 hover:bg-brand-50 disabled:opacity-60">
+              <span className="min-w-0">
+                <span className="block text-sm font-bold text-ink">{name}</span>
+                <span className="block text-[11px] text-muted">{hint}</span>
+              </span>
+              <span className="shrink-0 text-xs font-bold text-brand-700">{busy === user ? 'Signing in…' : tr('Sign in')}</span>
+            </button>
+          ))}
+        </div>
+        {type === 'worker' && <p className="mt-2 text-[11px] text-muted">Each NGO has one creche worker login, used for all its creches.</p>}
+        {type === 'ministry' && <p className="mt-2 text-[11px] text-muted">There is one Ministry Administrator account.</p>}
+      </div>
+    </Card>
+  );
+}
 
 /** codes and messages are simulated, so a one-time code is shown on screen */
 export function useCode() {
@@ -62,19 +116,7 @@ function Login() {
         </div>
         <p className="mt-3 text-[11px] text-muted">An account is locked for 30 minutes after 5 failed attempts. A session ends after 20 minutes without activity.</p>
       </Card>
-      <Card>
-        <h2 className="text-[15px] font-bold">Demo accounts</h2>
-        <p className="mb-3 text-xs text-muted">One click signs you in. All use the demo password <code className="rounded bg-brand-50 px-1">{DEMO_PASSWORD}</code>.</p>
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-          {DEMO.map(([role, user, name, hint]) => (
-            <button key={user} onClick={() => void go(user, DEMO_PASSWORD)} disabled={!!busy} className="rounded-xl border border-brand-100 p-3 text-left transition hover:border-brand-400 hover:bg-brand-50 disabled:opacity-60">
-              <span className="block text-[10px] font-bold uppercase tracking-wider text-blush-600">{tr(ROLE_NAME[role])}</span>
-              <span className="block text-sm font-bold text-ink">{name}</span>
-              <span className="block text-[11px] text-muted">{busy === user ? 'Signing in…' : hint}</span>
-            </button>
-          ))}
-        </div>
-      </Card>
+      <DemoAccounts busy={busy} onPick={(user) => void go(user, DEMO_PASSWORD)} />
     </div>
   );
 }

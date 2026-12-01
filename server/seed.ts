@@ -75,7 +75,10 @@ function build() {
     organisation(id, 'agency', name, mail, { regNo: `REG/AU/80${n}`, pan: `AAFFV800${n}Q`, workStates: [...states], signName: `Partner ${n}`, signMobile: `980000002${n}`, address: `Audit House ${n}` }, 'approved');
   }
   organisation('agy-nirikshan', 'agency', 'Nirikshan Partners', 'nirikshan@demo.test', { regNo: 'REG/AU/809', pan: 'AAFFN8009Q', signName: 'Managing Partner', signMobile: '9800000029', address: 'Audit House 9' }, 'checking');
+  // one creche worker login for each approved NGO, in the local language
   user({ id: 'u-worker', role: 'worker', username: '9000000001', name: 'Creche worker, Sahyog', orgId: 'ngo-sahyog', state: 'Odisha', language: 'or' });
+  user({ id: 'u-worker-gram', role: 'worker', username: '9000000021', name: 'Creche worker, Gram Seva', orgId: 'ngo-gram', state: 'Odisha', language: 'or' });
+  user({ id: 'u-worker-saksham', role: 'worker', username: '9000000031', name: 'Creche worker, Saksham', orgId: 'ngo-saksham', state: 'Maharashtra', language: 'mr' });
 
   const act = (table: Record<string, (x: { p: Record<string, unknown>; by: string }) => unknown>, name: string, by: string, p: Record<string, unknown>) => table[name]({ p, by }) as Record<string, string>;
   const m = (name: string, by: string, p: Record<string, unknown>) => act(marketActions, name, by, p);
@@ -127,17 +130,40 @@ function build() {
   goTo('2026-11-22');
   const k2 = m('choice.respond', 'u-ngo-saksham', { choiceId: c2, accept: true }).id;
   d('agreement.sign', 'u-fun-coastal', { connId: k2, method: 'DSC' });
+  // connections 3 and 4: one newly opened creche for each of the other two NGOs, so every creche worker has one
+  const opened = ([
+    { state: 'u-od', district: 'Sundargarh', block: 'Lahunipara', type: 'rural', funder: 'u-fun-coastal', ngo: 'ngo-gram', creche: 'Lahunipara Creche', account: '220000000143', ref: 'UTR2611001', pick: 0.9 },
+    { state: 'u-mh', district: 'Nashik', block: 'Satpur', type: 'slum', funder: 'u-fun-eastern', ngo: 'ngo-saksham', creche: 'Satpur Creche', account: '220000000144', ref: 'UTR2611002', pick: 0.5 },
+  ]).map((x) => {
+    const need = addNeed(x.state, x.district, x.block, x.type, 1, 'Medium');
+    const choice = m('choice.create', x.funder, { needId: need, ngoId: x.ngo, creches: 1, years: 1 }).id;
+    const id = m('choice.respond', `u-${x.ngo}`, { choiceId: choice, accept: true }).id;
+    const before = Math.random;
+    Math.random = () => x.pick; // a different listed audit agency for each
+    for (const by of [x.funder, `u-${x.ngo}`, x.state]) d('agreement.sign', by, { connId: id, method: 'DSC' });
+    Math.random = before;
+    pay(id, 1, x.ref, x.funder, `u-${x.ngo}`);
+    d('creche.add', `u-${x.ngo}`, { connId: id, name: x.creche, address: `${x.block}, ${x.district}`, anganwadi: `${x.block} Anganwadi centre`, building: 'Community hall', hours: '8 am to 4 pm', workers: 2, startDate: db.today, bankAccount: x.account, bankIfsc: 'DEMO0001234' });
+    d('start.report', `u-${x.ngo}`, { connId: id, note: 'The creche is open', photos: '2 photos with date and place' });
+    d('start.confirm', x.state, { connId: id });
+    const c = db.connections.find((k) => k.id === id)!;
+    c.crecheList.forEach((k) => (k.enrolled = 20));
+    return c;
+  });
   // daily records for the last days
   goTo(END);
-  for (let i = 7; i >= 1; i--) {
-    const date = addDays(END, -i);
-    for (const [j, k] of conn1.crecheList.entries()) {
-      if (i === 2 && j === 2) continue; // one missing day
-      conn1.daily.unshift({ id: nextId('day'), crecheId: k.id, date, present: 16 + ((i + j) % 4), meals: 16 + ((i + j) % 4), photos: 2, activities: 'Songs, stories and play', meetings: i === 5 ? 'Mothers’ meeting' : '', training: '', vhnd: i === 4 ? 12 : 0, incident: '', flags: [] });
+  for (const c of [conn1, ...opened]) {
+    for (let i = 7; i >= 1; i--) {
+      const date = addDays(END, -i);
+      if (date < c.startConfirmedOn!) continue;
+      for (const [j, k] of c.crecheList.entries()) {
+        if (i === 2 && j === 2) continue; // one missing day
+        c.daily.unshift({ id: nextId('day'), crecheId: k.id, date, present: 16 + ((i + j) % 4), meals: 16 + ((i + j) % 4), photos: 2, activities: 'Songs, stories and play', meetings: i === 5 ? 'Mothers’ meeting' : '', training: '', vhnd: i === 4 ? 12 : 0, incident: '', flags: [] });
+      }
     }
   }
   // a funding request, a choice waiting for the NGO, an NGO report and a preset
-  m('request.post', 'u-ngo-gram', { needId: db.needs.find((n) => n.district === 'Sundargarh')!.id, creches: 2, workers: 4, building: 'Panchayat room available', rent: 0, money: 800000 });
+  m('request.post', 'u-ngo-gram', { needId: db.needs.find((n) => n.block === 'Bonai')!.id, creches: 2, workers: 4, building: 'Panchayat room available', rent: 0, money: 800000 });
   m('choice.create', 'u-fun-eastern', { needId: n2, ngoId: 'ngo-sahyog', creches: 2, years: 1 });
   m('ngoRequest.add', 'u-ngo-gram', { type: 'New need', text: 'Bonai hamlets 4 km from the Anganwadi centre need a creche.', state: 'Odisha' });
   oversightActions['preset.save']({ by: 'u-od', p: { name: 'Odisha village creche', type: 'rural', hours: '8 hours', meals: '2 meals and 1 snack', ageGroup: '6 months to 3 years', staff: '2 workers for 20 children', building: 'Within the Anganwadi centre area', cost: STANDARD_COST, extra: 'Monthly health day' } });
