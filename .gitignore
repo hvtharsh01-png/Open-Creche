@@ -7,3 +7,10 @@ dist
 # source proposal material (scans, decks) stays out of the repo
 *.pdf
 WhatsApp Image*.jpeg
+
+# working documents, meeting notes and photos are internal and stay out of the public repo
+docs/
+FINAL document/
+*.docx
+*.jpeg
+*.jpg
