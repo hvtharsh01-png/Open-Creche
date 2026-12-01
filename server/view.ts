@@ -209,5 +209,5 @@ export function publicInfo(): PublicInfo {
   const running = db.connections.filter((c) => c.status === 'Active' && c.startConfirmedOn).reduce((s, c) => s + c.creches, 0);
   const funderCredit = db.orgs.filter((o) => o.type === 'funder' && o.form.credit === 'Named' && onTimeShare(o.id) >= 90)
     .map((o) => ({ name: o.name, children: childrenReached(o.id), level: creditLevel(childrenReached(o.id)) })).filter((x) => x.level);
-  return { today: db.today, needs: live.length, creches: live.reduce((s, n) => s + openCreches(n), 0), running, children: running * CHILDREN_PER_CRECHE, ngos: db.orgs.filter((o) => o.type === 'ngo' && o.status === 'Approved').length, funders: db.orgs.filter((o) => o.type === 'funder' && o.status === 'Active').length, states: [...new Set(live.map((n) => n.state))], funderCredit };
+  return { today: db.today, needs: live.filter((n) => openCreches(n) > 0).length, creches: live.reduce((s, n) => s + openCreches(n), 0), running, children: running * CHILDREN_PER_CRECHE, ngos: db.orgs.filter((o) => o.type === 'ngo' && o.status === 'Approved').length, funders: db.orgs.filter((o) => o.type === 'funder' && o.status === 'Active').length, states: [...new Set(live.map((n) => n.state))], funderCredit };
 }
